@@ -11,6 +11,7 @@ import { UserStatus, StatusType } from '../models/UserStatus.model';
 import * as bcrypt from 'bcrypt';
 import { getLeaveCalendarYear } from '../utils/leaveYearPlans';
 import { leaveYearOpeningService } from './leaveYearOpening.service';
+import { LEAVE_YEAR_LOCK } from '../utils/leaveYearAccounting';
 
 interface CreateUserData {
   email: string;
@@ -199,65 +200,63 @@ class AdminService {
    * Update user (admin)
    */
   async updateUser(userId: string, data: UpdateUserData): Promise<User | null> {
-    const user = await this.userRepository.findOne({ where: { id: userId } });
-
-    if (!user) {
-      return null;
+    if (data.working_hours_per_day !== undefined || data.annual_leave_days !== undefined) {
+      await leaveYearOpeningService.ensureOpenings();
     }
+    const found = await AppDataSource.transaction(async manager => {
+      await manager.query('SELECT pg_advisory_xact_lock($1)', [LEAVE_YEAR_LOCK]);
+      const repository = manager.getRepository(User);
+      let user = await repository.findOne({ where: { id: userId } });
 
-    // Check email uniqueness if changing email
-    if (data.email && data.email !== user.email) {
-      const existingUser = await this.userRepository.findOne({
-        where: { email: data.email },
-      });
+      if (!user) return false;
 
-      if (existingUser) {
-        throw new Error('User with this email already exists');
+      if (data.email && data.email !== user.email) {
+        const existingUser = await repository.findOne({ where: { email: data.email } });
+        if (existingUser) throw new Error('User with this email already exists');
       }
-    }
 
-    // Update fields
-    if (data.email) user.email = data.email;
-    if (data.firstName) user.first_name = data.firstName;
-    if (data.lastName) user.last_name = data.lastName;
-    if (data.role) user.role = data.role;
-    if (data.department !== undefined) {
-      user.department = data.department || null;
-      // Keep department_id in sync with the chosen name (org chart groups by department_id)
-      if (data.department) {
-        const dept = await AppDataSource.getRepository(Department).findOne({ where: { name: data.department } });
-        user.department_id = dept ? dept.id : null;
-      } else {
-        user.department_id = null;
+      if (data.working_hours_per_day !== undefined || data.annual_leave_days !== undefined) {
+        user = await leaveYearOpeningService.updateCurrentAllocation(userId, {
+          workingHoursPerDay: data.working_hours_per_day,
+          annualLeaveDays: data.annual_leave_days,
+        }, getLeaveCalendarYear(), manager);
       }
-    }
-    if (data.department_id !== undefined) {
-      user.department_id = data.department_id || null;
-      if (data.department_id) {
-        const dept = await AppDataSource.getRepository(Department).findOne({ where: { id: data.department_id } });
-        if (dept) user.department = dept.name;
-      } else {
-        user.department = null;
+      if (data.email) user.email = data.email;
+      if (data.firstName) user.first_name = data.firstName;
+      if (data.lastName) user.last_name = data.lastName;
+      if (data.role) user.role = data.role;
+      if (data.department !== undefined) {
+        user.department = data.department || null;
+        if (data.department) {
+          const dept = await manager.getRepository(Department).findOne({ where: { name: data.department } });
+          user.department_id = dept ? dept.id : null;
+        } else {
+          user.department_id = null;
+        }
       }
-    }
-    if (data.phone !== undefined) user.phone = data.phone || null;
-    if (data.position !== undefined) user.position = data.position || null;
-    if (data.employee_id !== undefined) user.employee_id = data.employee_id || null;
-    if (data.hire_date !== undefined) user.hire_date = data.hire_date ? new Date(data.hire_date) : null;
-    if (data.contract_type !== undefined) user.contract_type = data.contract_type || null;
-    if (data.manager_id !== undefined) user.manager_id = data.manager_id || null;
-    if (data.working_hours_per_day !== undefined) user.working_hours_per_day = data.working_hours_per_day;
-    if (data.annual_leave_days !== undefined) user.annual_leave_days = data.annual_leave_days;
-    if (data.isActive !== undefined) user.is_active = data.isActive;
-    if (data.mobile_allowed !== undefined) user.mobile_allowed = data.mobile_allowed;
-    if (data.can_edit_boss_calendar !== undefined) user.can_edit_boss_calendar = data.can_edit_boss_calendar;
+      if (data.department_id !== undefined) {
+        user.department_id = data.department_id || null;
+        if (data.department_id) {
+          const dept = await manager.getRepository(Department).findOne({ where: { id: data.department_id } });
+          if (dept) user.department = dept.name;
+        } else {
+          user.department = null;
+        }
+      }
+      if (data.phone !== undefined) user.phone = data.phone || null;
+      if (data.position !== undefined) user.position = data.position || null;
+      if (data.employee_id !== undefined) user.employee_id = data.employee_id || null;
+      if (data.hire_date !== undefined) user.hire_date = data.hire_date ? new Date(data.hire_date) : null;
+      if (data.contract_type !== undefined) user.contract_type = data.contract_type || null;
+      if (data.manager_id !== undefined) user.manager_id = data.manager_id || null;
+      if (data.isActive !== undefined) user.is_active = data.isActive;
+      if (data.mobile_allowed !== undefined) user.mobile_allowed = data.mobile_allowed;
+      if (data.can_edit_boss_calendar !== undefined) user.can_edit_boss_calendar = data.can_edit_boss_calendar;
 
-    await this.userRepository.save(user);
-
-    if (data.annual_leave_days !== undefined && getLeaveCalendarYear() >= 2027) {
-      await leaveYearOpeningService.updateCurrentAllocation(userId, { annualLeaveDays: data.annual_leave_days });
-    }
-    return this.getUserById(userId);
+      await repository.save(user);
+      return true;
+    });
+    return found ? this.getUserById(userId) : null;
   }
 
   /**

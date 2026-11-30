@@ -16,6 +16,7 @@ AppDataSource.setOptions({ logging: false, installExtensions: false, extra: { co
 AppDataSource.logger.logQuery = () => undefined;
 const { CreateLeaveYearPlans1795000000000 } = require('../src/database/migrations/1795000000000-CreateLeaveYearPlans');
 const { CreateLeaveYearAccounting1795000001000 } = require('../src/database/migrations/1795000001000-CreateLeaveYearAccounting');
+const { CreateWorkScheduleChanges1796000000000 } = require('../src/database/migrations/1796000000000-CreateWorkScheduleChanges');
 const { LeaveYearOpeningService } = require('../src/services/leaveYearOpening.service');
 const { getLeaveCalendarYear } = require('../src/utils/leaveYearPlans');
 if (getLeaveCalendarYear() !== 2026) throw new Error('CHECK_ONLY_BEFORE_2027');
@@ -24,13 +25,13 @@ let runner;
 let originalManager;
 let originalTransaction;
 const digest = rows => createHash('sha256').update(JSON.stringify(rows)).digest('hex');
-const balanceQuery = 'SELECT id, annual_leave_days, carried_over_days, used_leave_days, remote_work_days, used_remote_days FROM public.users ORDER BY id';
+const balanceQuery = 'SELECT id, annual_leave_days, carried_over_days, used_leave_days, remote_work_days, used_remote_days, working_hours_per_day, employment_fraction FROM public.users ORDER BY id';
 
 // Test tworzy jedynie izolowany schemat w transakcji i zawsze go wycofuje.
 (async () => {
   try {
     await AppDataSource.initialize();
-    for (const name of ['User', 'LeaveYearPlan', 'LeaveYearBalance', 'LeaveYearOpening']) {
+    for (const name of ['User', 'LeaveYearPlan', 'LeaveYearBalance', 'LeaveYearOpening', 'WorkScheduleChange']) {
       const metadata = AppDataSource.entityMetadatas.find(item => item.name === name);
       if (!metadata || metadata.tablePath.includes('.')) throw new Error('SCHEMA_GUARD');
     }
@@ -45,6 +46,7 @@ const balanceQuery = 'SELECT id, annual_leave_days, carried_over_days, used_leav
     await runner.query('INSERT INTO users SELECT * FROM public.users');
     await new CreateLeaveYearPlans1795000000000().up(runner);
     await new CreateLeaveYearAccounting1795000001000().up(runner);
+    await new CreateWorkScheduleChanges1796000000000().up(runner);
     let checkDate = '2026-11-18T10:00:00Z';
     const service = new LeaveYearOpeningService(() => new Date(checkDate));
     const preview = await service.preview(runner.manager, 2027);
@@ -73,6 +75,17 @@ const balanceQuery = 'SELECT id, annual_leave_days, carried_over_days, used_leav
       }
     }
     await service.updateCurrentAllocation(actorId, { annualLeaveDays: 26 });
+    const oldSchedule = (await service.getBalances(2027)).find(row => row.id === actorId);
+    const nextHours = oldSchedule.hoursPerDay === 8 ? 7 : 8;
+    checkDate = '2027-01-02T10:00:00Z';
+    await service.updateCurrentAllocation(actorId, { workingHoursPerDay: nextHours });
+    const newSchedule = (await service.getBalances(2027)).find(row => row.id === actorId);
+    if (newSchedule.hoursPerDay !== nextHours
+      || Math.abs(newSchedule.annualLeave * nextHours - oldSchedule.annualLeave * oldSchedule.hoursPerDay) > 0.00001
+      || Math.abs(newSchedule.usedBaseline * nextHours - oldSchedule.usedBaseline * oldSchedule.hoursPerDay) > 0.00001
+      || newSchedule.remoteAllowance !== oldSchedule.remoteAllowance) throw new Error('WORK_SCHEDULE_GUARD');
+    const changes = await runner.query('SELECT effective_from::text AS date_key FROM work_schedule_changes WHERE user_id=$1', [actorId]);
+    if (changes.length !== 1 || changes[0].date_key !== '2027-01-02') throw new Error('WORK_SCHEDULE_HISTORY_GUARD');
     if (digest(await runner.query(balanceQuery)) !== before) throw new Error('BALANCE_GUARD');
     AppDataSource.manager = originalManager;
     AppDataSource.transaction = originalTransaction;
@@ -82,9 +95,10 @@ const balanceQuery = 'SELECT id, annual_leave_days, carried_over_days, used_leav
     const [{ exists }] = await AppDataSource.query('SELECT EXISTS(SELECT 1 FROM pg_namespace WHERE nspname=$1) AS exists', [schema]);
     if (exists) throw new Error('ROLLBACK_GUARD');
     console.log('OK: migracje, zapis, zatwierdzenie, otwarcie i historia 2027 na izolowanych kopiach danych dev.');
+    console.log('OK: zmiana godzin zachowuje pule godzinowa i zapisuje historie etatu.');
     console.log('OK: pule pracownikow bez zmian; tymczasowy schemat wycofany.');
   } catch (error) {
-    console.error('Kontrola dev nie powiodla sie. Kod:', error.code || error.name);
+    console.error('Kontrola dev nie powiodla sie. Kod:', error.code || (/^[A-Z_]+$/.test(error.message) ? error.message : error.name));
     process.exitCode = 1;
   } finally {
     if (originalManager) AppDataSource.manager = originalManager;

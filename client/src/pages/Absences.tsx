@@ -1,5 +1,6 @@
 import { compareUsersByLastName, formatUserName } from '../utils/userSorting';
 import { getPolishHoliday } from '../utils/polishHolidays';
+import { formatLeaveWorkdays } from '../utils/workSchedule';
 import { isDateFilter, useSessionDate, useSessionState } from '../hooks/useSessionState';
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -246,7 +247,7 @@ const normalizeCalendarStatus = (status?: string | null): CalendarRequestStatus 
 };
 
 const Absences = () => {
-  const { user } = useAuth();
+  const { user, refreshToken } = useAuth();
   const viewKey = `erp:view:absences:${user?.id || 'current-user'}`;
   const navigate = useNavigate();
   const calendarTopScrollRef = useRef<HTMLDivElement | null>(null);
@@ -580,33 +581,16 @@ const Absences = () => {
         setManagementSuccess(`Zapisano plan na ${managementYear} rok dla ${formatUserName(row)}.`);
         return;
       }
-      const saved = await timeApi.updateLeaveAllocation(row.id, {
+      await timeApi.updateLeaveAllocation(row.id, {
         year: row.year,
         annualLeaveDays, carriedOverDays, usedLeaveDays,
         remoteWorkDays, usedRemoteDays,
         employmentFraction: employmentFraction || null,
       });
 
-      setOverviewRows(prev =>
-        prev.map(item =>
-          item.id === row.id
-            ? {
-                ...item,
-                carriedOver: carriedOverDays,
-                annualLeave: annualLeaveDays,
-                usedBaseline: usedLeaveDays,
-                usedDays: usedLeaveDays + item.usedRequests,
-                available: Math.max(0, carriedOverDays + annualLeaveDays - (usedLeaveDays + item.usedRequests)),
-                remoteAllowance: remoteWorkDays,
-                remoteUsedBaseline: usedRemoteDays,
-                remoteUsed: usedRemoteDays + item.remoteUsedRequests,
-                remoteAvailable: Math.max(0, remoteWorkDays - (usedRemoteDays + item.remoteUsedRequests)),
-                employmentFraction: employmentFraction || null,
-                hoursPerDay: saved?.workingHoursPerDay != null ? Number(saved.workingHoursPerDay) : item.hoursPerDay,
-              }
-            : item
-        )
-      );
+      await loadLeaveOverview();
+      await loadData();
+      if (row.id === user?.id) await refreshToken();
       setManagementSuccess(`Zapisano plan dla ${formatUserName(row)}.`);
     } catch (error) {
       setManagementError(isAxiosError(error) ? error.response?.data?.message || 'Nie udało się zapisać planu urlopowego.' : 'Nie udało się zapisać planu urlopowego.');
@@ -1204,8 +1188,8 @@ const Absences = () => {
   };
 
   const hpd = balance?.hoursPerDay ?? 8;
-  const fmtD = (v?: number) => (v == null ? '—' : Number.isInteger(v) ? `${v}` : v.toFixed(1));
-  const fmtHrs = (v?: number) => (v == null ? '' : `${Math.round(v * hpd)} h`);
+  const fmtD = (v?: number) => (v == null ? '—' : new Intl.NumberFormat('pl-PL', { maximumFractionDigits: 3 }).format(v));
+  const fmtHrs = (v?: number) => (v == null ? '' : formatReportHours(v * hpd));
   const pendingDeductingLeaveDays = leaveRequests
     .filter(request =>
       request.status === 'pending' &&
@@ -1225,7 +1209,7 @@ const Absences = () => {
   const balanceCards = [
     {
       label: `Urlop bieżący ${balance?.year || currentLeaveYear}`,
-      value: fmtD(balance?.annualLeave),
+      value: formatLeaveWorkdays(balance?.annualLeave, hpd),
       hint: balance ? fmtHrs(balance.annualLeave) : undefined,
       icon: <Calendar className="h-5 w-5 text-blue-600" />,
       iconBg: 'bg-blue-50 dark:bg-blue-900/30',
@@ -1233,7 +1217,7 @@ const Absences = () => {
     },
     {
       label: 'Urlop zaległy',
-      value: fmtD(balance?.carriedOver),
+      value: formatLeaveWorkdays(balance?.carriedOver, hpd),
       hint: balance ? `${fmtHrs(balance.carriedOver)} · ${balance.carryoverSourceYear ? `bilans ${balance.carryoverSourceYear}` : 'z poprzednich lat'}` : undefined,
       icon: <CalendarDays className="h-5 w-5 text-amber-600" />,
       iconBg: 'bg-amber-50 dark:bg-amber-900/30',
@@ -1241,7 +1225,7 @@ const Absences = () => {
     },
     {
       label: 'Wykorzystane dni',
-      value: fmtD(balance?.usedDays),
+      value: formatLeaveWorkdays(balance?.usedDays, hpd),
       hint: balance ? fmtHrs(balance.usedDays) : undefined,
       icon: <Clock className="h-5 w-5 text-[#F7941D]" />,
       iconBg: 'bg-[#F7941D]/10',
@@ -1249,12 +1233,12 @@ const Absences = () => {
     },
     {
       label: 'Pozostało dni',
-      value: fmtD(balance?.remaining),
+      value: formatLeaveWorkdays(balance?.remaining, hpd),
       hint: balance?.annualRemaining != null
         ? `Bieżący: ${fmtD(balance.annualRemaining)} · zaległy: ${fmtD(balance.carriedOverRemaining)}`
         : balance ? fmtHrs(balance.remaining) : undefined,
       subHint: balance
-        ? `Po uwzględnieniu oczekujących: ${fmtD(remainingAfterPending)} dni (${fmtHrs(remainingAfterPending)})`
+        ? `Po uwzględnieniu oczekujących: ${formatLeaveWorkdays(remainingAfterPending, hpd)}${Number.isInteger(remainingAfterPending) ? ' dni' : ''} (${fmtHrs(remainingAfterPending)})`
         : undefined,
       icon: <Calendar className="h-5 w-5 text-emerald-600" />,
       iconBg: 'bg-emerald-50 dark:bg-emerald-900/30',
@@ -1455,12 +1439,12 @@ const Absences = () => {
               >
                 <div className="flex items-center gap-3">
                   <div
-                    className={`flex h-10 w-10 items-center justify-center rounded-xl ${card.iconBg}`}
+                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${card.iconBg}`}
                   >
                     {card.icon}
                   </div>
-                  <div>
-                    <p className={`text-2xl font-bold ${card.valueColor}`}>{card.value ?? '-'}</p>
+                  <div className="min-w-0">
+                    <p className={`break-words text-2xl font-bold ${card.valueColor}`}>{card.value ?? '-'}</p>
                     <p className="text-xs text-gray-500 dark:text-gray-400">{card.label}</p>
                     {card.hint && (
                       <p className="mt-0.5 text-[11px] text-gray-400 dark:text-gray-500">{card.hint}</p>
@@ -2635,7 +2619,7 @@ const Absences = () => {
                           [remote, remoteUsedV].every(Number.isFinite)
                             ? Math.max(0, remote - (remoteUsedV + row.remoteUsedRequests))
                             : row.remoteAvailable;
-                        const hrs = (d: number) => `${Math.round(d * hpdRow)} h`;
+                        const hrs = (d: number) => formatReportHours(d * hpdRow);
                         const inputCls =
                           'h-10 w-16 rounded-lg border border-gray-200 bg-white px-2 text-center text-sm font-semibold text-gray-900 focus:border-[#F7941D] focus:outline-none focus:ring-2 focus:ring-[#F7941D]/30 disabled:cursor-not-allowed disabled:bg-gray-50 disabled:text-gray-500 dark:border-gray-600 dark:bg-gray-700 dark:text-white dark:disabled:bg-gray-800 dark:disabled:text-gray-400';
 
@@ -2702,7 +2686,7 @@ const Absences = () => {
                               )}
                             </td>
                             <td className="px-3 py-4 text-center">
-                              <div className="text-sm font-bold text-emerald-600 dark:text-emerald-400">{fmtD(liveAvailable)}</div>
+                              <div className="text-sm font-bold text-emerald-600 dark:text-emerald-400">{formatLeaveWorkdays(liveAvailable, hpdRow)}</div>
                               <div className="text-[10px] text-gray-400 dark:text-gray-500">{hrs(liveAvailable)}</div>
                             </td>
                             <td className="border-l border-gray-100 px-3 py-4 text-center dark:border-gray-700">

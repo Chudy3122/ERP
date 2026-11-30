@@ -3,8 +3,7 @@ import { User } from '../models/User.model';
 import { TimeEntry } from '../models/TimeEntry.model';
 import { LeaveRequest } from '../models/LeaveRequest.model';
 import activityService from './activity.service';
-import { getLeaveCalendarYear } from '../utils/leaveYearPlans';
-import { leaveYearOpeningService } from './leaveYearOpening.service';
+import adminService from './admin.service';
 
 interface UpdateEmployeeDto {
   employee_id?: string;
@@ -64,12 +63,14 @@ export class EmployeeService {
       }
     }
 
-    Object.assign(employee, data);
-    const updatedEmployee = await this.userRepository.save(employee);
-    if (data.annual_leave_days !== undefined && getLeaveCalendarYear() >= 2027) {
-      const allocation = await leaveYearOpeningService.updateCurrentAllocation(userId, { annualLeaveDays: data.annual_leave_days });
-      Object.assign(updatedEmployee, allocation);
-    }
+    await adminService.updateUser(userId, {
+      employee_id: data.employee_id, position: data.position,
+      hire_date: data.hire_date === undefined ? undefined : new Date(data.hire_date).toISOString(),
+      contract_type: data.contract_type, manager_id: data.manager_id,
+      working_hours_per_day: data.working_hours_per_day, annual_leave_days: data.annual_leave_days,
+      department: data.department,
+    });
+    const updatedEmployee = await this.getEmployeeProfile(userId);
 
     // Log activity
     const updater = await this.userRepository.findOne({ where: { id: updatedBy } });

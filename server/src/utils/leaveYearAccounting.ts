@@ -30,13 +30,16 @@ export function getLeaveDaysInYear(request: Pick<LeaveRequest, 'start_date' | 'e
 
 export type AnnualUsage = { used: number; remote: number; pending: number; pendingRemote: number };
 
-export function getAnnualUsage(requests: LeaveRequest[], year: number): Map<string, AnnualUsage> {
+export function getAnnualUsage(
+  requests: LeaveRequest[], year: number,
+  deductingDays?: (request: LeaveRequest) => number,
+): Map<string, AnnualUsage> {
   const usage = new Map<string, AnnualUsage>();
   for (const request of requests) {
     if (!['approved', 'pending'].includes(request.status)) continue;
     const isRemote = request.leave_type === LeaveType.REMOTE_WORK;
     if (!isRemote && !DEDUCTING_LEAVE_TYPES.includes(request.leave_type)) continue;
-    const days = getLeaveDaysInYear(request, year);
+    const days = !isRemote && deductingDays ? deductingDays(request) : getLeaveDaysInYear(request, year);
     const entry = usage.get(request.user_id) || { used: 0, remote: 0, pending: 0, pendingRemote: 0 };
     const key = request.status === 'pending'
       ? isRemote ? 'pendingRemote' : 'pending'

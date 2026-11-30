@@ -41,7 +41,7 @@ const inputClass =
 const EmployeeDetail = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const { user: currentUser } = useAuth();
+  const { user: currentUser, refreshToken } = useAuth();
   const [employee, setEmployee] = useState<AdminUser | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isEditing, setIsEditing] = useState(false);
@@ -110,6 +110,7 @@ const EmployeeDetail = () => {
       setIsSaving(true);
       setError(null);
       await adminApi.updateUser(id, formData);
+      if (id === currentUser?.id) await refreshToken();
       await loadEmployee();
       setIsEditing(false);
       setSuccess('Dane pracownika zostały zaktualizowane');
@@ -572,7 +573,7 @@ const EmployeeDetail = () => {
                     ))}
                   </div>
                   <p className="text-xs text-gray-500 dark:text-gray-400">
-                    Używane do planu dnia na dashboardzie oraz automatycznego zatrzymania czasu pracy.
+                    Zmiana obowiązuje od dnia zapisu. Pozostały urlop zachowuje pulę godzin i jest przeliczany na nowy dzień pracy.
                   </p>
                 </div>
               ) : (

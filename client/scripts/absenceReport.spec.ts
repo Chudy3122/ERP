@@ -9,6 +9,7 @@ import {
 } from '../src/utils/absenceReport';
 import type { AbsenceReportFilters, ReportEmployee, ReportEmployeeSelection } from '../src/utils/absenceReport';
 import { createAbsenceReportPdf } from '../src/utils/absenceReportPdf';
+import { formatLeaveWorkdays, getScheduledHours } from '../src/utils/workSchedule';
 
 const employees: ReportEmployee[] = [
   { id: 'jan', first_name: 'Jan', last_name: 'Zieliński', email: 'jan@example.test' },
@@ -302,4 +303,21 @@ test('grupa z wnioskiem tylko jednej osoby nadal ma zbiorczy układ PDF', () => 
   });
   assert(doc.output().includes('Zbiorczy raport nieobecnosci'));
   assert(doc.output().includes('Osoby w raporcie: 1'));
+});
+
+test('saldo urlopu pokazuje pełne dni obecnego etatu i resztę godzin bez utraty minut', () => {
+  assert.equal(formatLeaveWorkdays(5, 7), '5');
+  assert.equal(formatLeaveWorkdays(35 / 8, 8), '4 dni 3h');
+  assert.equal(formatLeaveWorkdays(8.5 / 8, 8), '1 dzień 30min');
+  assert.equal(formatLeaveWorkdays(2.25 / 8, 8), '2h 15min');
+  assert.equal(formatLeaveWorkdays(0, 8), '0');
+  assert.equal(formatLeaveWorkdays(undefined, 8), '—');
+});
+
+test('wykres używa 7h przed zmianą i 8h od daty zmiany, a bez historii obecnego etatu', () => {
+  const history = [{ effective_from: '2026-12-01', previous_hours: 7, hours_per_day: 8 }];
+  assert.equal(getScheduledHours(history, '2026-11-30', 8), 7);
+  assert.equal(getScheduledHours(history, '2026-12-01', 8), 8);
+  assert.equal(getScheduledHours(history, '2027-01-01', 8), 8);
+  assert.equal(getScheduledHours([], '2026-11-30', 7), 7);
 });

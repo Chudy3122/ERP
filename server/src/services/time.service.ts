@@ -7,19 +7,6 @@ import { LeaveRequestComment } from '../models/LeaveRequestComment.model';
 import { User } from '../models/User.model';
 import { getLeaveCalendarYear } from '../utils/leaveYearPlans';
 import { leaveYearOpeningService } from './leaveYearOpening.service';
-import { LEAVE_YEAR_LOCK } from '../utils/leaveYearAccounting';
-
-/** Parse an etat fraction like "1", "7/8", "3/4" → numeric (1, 0.875, 0.75). */
-function parseEmploymentFraction(s: string | null | undefined): number | null {
-  if (!s) return null;
-  const t = s.trim();
-  if (t.includes('/')) {
-    const [a, b] = t.split('/').map((x) => Number(x));
-    return b ? a / b : null;
-  }
-  const n = Number(t.replace(',', '.'));
-  return Number.isFinite(n) ? n : null;
-}
 
 function roundToNearest5Min(date: Date): Date {
   const ms5 = 5 * 60 * 1000;
@@ -1049,46 +1036,11 @@ export class TimeService {
    * Get leave balance for user. Pool = carried-over (zaległy) + this year's entitlement.
    */
   async getUserLeaveBalance(userId: string, year: number = getLeaveCalendarYear()) {
-    if (year !== 2026 || getLeaveCalendarYear() !== 2026) {
-      const row = (await leaveYearOpeningService.getBalances(year)).find(item => item.id === userId);
-      if (!row) throw new Error('Nie znaleziono pracownika.');
-      return {
-        ...row, total: row.annualLeave + row.carriedOver, remaining: row.available,
-        remoteRemaining: row.remoteAvailable,
-      };
-    }
-    const user = await this.userRepository.findOne({ where: { id: userId } });
-    const num = (v: any, d: number) => (v === null || v === undefined ? d : Number(v));
-
-    const hoursPerDay = num(user?.working_hours_per_day, 8);
-    const annualLeave = num(user?.annual_leave_days, 20);
-    const carriedOver = num(user?.carried_over_days, 0);
-    const usedBaseline = num(user?.used_leave_days, 0);
-    const usedRequests = await this.getUsedLeaveDays(userId, year);
-    const usedDays = usedBaseline + usedRequests;
-    const total = annualLeave + carriedOver;
-
-    const remoteAllowance = num(user?.remote_work_days, 24);
-    const remoteBaseline = num(user?.used_remote_days, 0);
-    const remoteRequests = await this.getUsedRemoteDays(userId, year);
-    const remoteUsed = remoteBaseline + remoteRequests;
-
+    const row = (await leaveYearOpeningService.getBalances(year)).find(item => item.id === userId);
+    if (!row) throw new Error('Nie znaleziono pracownika.');
     return {
-      annualLeave,
-      carriedOver,
-      total,
-      usedBaseline,
-      usedRequests,
-      usedDays,
-      remaining: Math.max(0, total - usedDays),
-      remoteAllowance,
-      remoteUsedBaseline: remoteBaseline,
-      remoteUsedRequests: remoteRequests,
-      remoteUsed,
-      remoteRemaining: Math.max(0, remoteAllowance - remoteUsed),
-      hoursPerDay,
-      employmentFraction: user?.employment_fraction ?? null,
-      year,
+      ...row, total: row.annualLeave + row.carriedOver, remaining: row.available,
+      remoteRemaining: row.remoteAvailable,
     };
   }
 
@@ -1096,52 +1048,7 @@ export class TimeService {
    * Leave plan overview for every user (management view).
    */
   async getLeaveOverview(year: number = getLeaveCalendarYear()) {
-    if (year !== 2026 || getLeaveCalendarYear() !== 2026) {
-      return leaveYearOpeningService.getBalances(year);
-    }
-    const users = await this.userRepository.find({
-      order: { first_name: 'ASC', last_name: 'ASC' },
-    });
-    const usedByUser = await this.getUsedDaysByUser(year);
-    const remoteByUser = await this.getUsedRemoteByUser(year);
-    const num = (v: any, d: number) => (v === null || v === undefined ? d : Number(v));
-
-    return users.map((u) => {
-      const annualLeave = num(u.annual_leave_days, 20);
-      const carriedOver = num(u.carried_over_days, 0);
-      const usedBaseline = num(u.used_leave_days, 0);
-      const usedRequests = usedByUser.get(u.id) ?? 0;
-      const usedDays = usedBaseline + usedRequests;
-
-      const remoteAllowance = num(u.remote_work_days, 24);
-      const remoteBaseline = num(u.used_remote_days, 0);
-      const remoteRequests = remoteByUser.get(u.id) ?? 0;
-      const remoteUsed = remoteBaseline + remoteRequests;
-
-      return {
-        id: u.id,
-        firstName: u.first_name,
-        lastName: u.last_name,
-        email: u.email,
-        department: u.department,
-        position: u.position,
-        avatarUrl: u.avatar_url,
-        year,
-        hoursPerDay: num(u.working_hours_per_day, 8),
-        employmentFraction: u.employment_fraction ?? null,
-        annualLeave,
-        carriedOver,
-        usedBaseline,
-        usedRequests,
-        usedDays,
-        available: Math.max(0, annualLeave + carriedOver - usedDays),
-        remoteAllowance,
-        remoteUsedBaseline: remoteBaseline,
-        remoteUsedRequests: remoteRequests,
-        remoteUsed,
-        remoteAvailable: Math.max(0, remoteAllowance - remoteUsed),
-      };
-    });
+    return leaveYearOpeningService.getBalances(year);
   }
 
   async getLeaveYearPlans(year: number) {
@@ -1168,56 +1075,7 @@ export class TimeService {
     },
     expectedYear: number = getLeaveCalendarYear(),
   ): Promise<User> {
-    if (getLeaveCalendarYear() >= 2027) {
-      return leaveYearOpeningService.updateCurrentAllocation(userId, data, expectedYear);
-    }
-    return AppDataSource.transaction(async manager => {
-      await manager.query('SELECT pg_advisory_xact_lock($1)', [LEAVE_YEAR_LOCK]);
-      if (expectedYear !== getLeaveCalendarYear()) throw new Error('Rok formularza zmienił się. Odśwież plany urlopowe.');
-      const repository = manager.getRepository(User);
-      const user = await repository.findOne({ where: { id: userId } });
-      if (!user) throw new Error('User not found');
-
-      const validate = (v: number, label: string) => {
-        if (!Number.isFinite(v) || v < 0 || v > 366) {
-          throw new Error(`${label} musi być liczbą z zakresu 0–366.`);
-        }
-      };
-
-      if (data.annualLeaveDays !== undefined) {
-        validate(data.annualLeaveDays, 'Limit na ten rok');
-        user.annual_leave_days = data.annualLeaveDays;
-      }
-      if (data.carriedOverDays !== undefined) {
-        validate(data.carriedOverDays, 'Dni przeniesione');
-        user.carried_over_days = data.carriedOverDays;
-      }
-      if (data.usedLeaveDays !== undefined) {
-        validate(data.usedLeaveDays, 'Wykorzystane dni');
-        user.used_leave_days = data.usedLeaveDays;
-      }
-      if (data.remoteWorkDays !== undefined) {
-        validate(data.remoteWorkDays, 'Dni pracy zdalnej');
-        user.remote_work_days = data.remoteWorkDays;
-      }
-      if (data.usedRemoteDays !== undefined) {
-        validate(data.usedRemoteDays, 'Wykorzystane dni zdalne');
-        user.used_remote_days = data.usedRemoteDays;
-      }
-      if (data.employmentFraction !== undefined) {
-        user.employment_fraction = data.employmentFraction || null;
-        const frac = parseEmploymentFraction(data.employmentFraction);
-        if (data.workingHoursPerDay === undefined && frac !== null) {
-          user.working_hours_per_day = Math.round(8 * frac * 100) / 100;
-        }
-      }
-      if (data.workingHoursPerDay !== undefined && Number.isFinite(data.workingHoursPerDay)) {
-        user.working_hours_per_day = data.workingHoursPerDay;
-      }
-
-      await repository.save(user);
-      return user;
-    });
+    return leaveYearOpeningService.updateCurrentAllocation(userId, data, expectedYear);
   }
 
   async ensureLeaveRollover(): Promise<void> {

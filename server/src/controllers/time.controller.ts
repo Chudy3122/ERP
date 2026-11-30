@@ -7,6 +7,7 @@ import { AppDataSource } from '../config/database';
 import { User, UserRole } from '../models/User.model';
 import { getLeaveCalendarYear } from '../utils/leaveYearPlans';
 import { leaveYearOpeningService, LeaveYearNotOpenError } from '../services/leaveYearOpening.service';
+import { WorkScheduleChange } from '../models/WorkScheduleChange.model';
 
 const timeService = new TimeService();
 
@@ -46,6 +47,17 @@ function parseDateOnly(value: unknown): Date | null {
 }
 
 export class TimeController {
+  async getWorkSchedule(req: Request, res: Response): Promise<void> {
+    try {
+      const changes = await AppDataSource.getRepository(WorkScheduleChange).find({
+        where: { user_id: req.user!.userId }, order: { effective_from: 'ASC' },
+      });
+      res.json({ success: true, data: changes });
+    } catch {
+      res.status(500).json({ success: false, message: 'Nie udało się pobrać historii wymiaru pracy.' });
+    }
+  }
+
   // ===== TIME ENTRIES =====
 
   /**

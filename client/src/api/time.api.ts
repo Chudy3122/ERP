@@ -1,4 +1,5 @@
 import apiClient from './axios-config';
+import type { WorkScheduleChange } from '../utils/workSchedule';
 import type {
   TimeEntry,
   LeaveRequest,
@@ -16,6 +17,11 @@ import type {
 } from '../types/time.types';
 
 // ===== TIME ENTRIES =====
+
+export const getWorkSchedule = async (): Promise<WorkScheduleChange[]> => {
+  const response = await apiClient.get('/time/work-schedule');
+  return response.data.data;
+};
 
 /**
  * Clock in (start work / resume after end-of-day)

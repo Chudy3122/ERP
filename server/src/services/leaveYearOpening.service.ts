@@ -6,7 +6,10 @@ import { LeaveYearPlan } from '../models/LeaveYearPlan.model';
 import { LeaveYearBalance } from '../models/LeaveYearBalance.model';
 import { LeaveYearOpening } from '../models/LeaveYearOpening.model';
 import { ANNUAL_REMOTE_WORK_DAYS, DEFAULT_ANNUAL_LEAVE_PLAN_DAYS, buildLeaveYearPlan, getLeaveCalendarYear, validateLeavePlanAllowance } from '../utils/leaveYearPlans';
-import { FIRST_LEAVE_YEAR, getAnnualUsage, getOpeningFingerprint, leaveDateKey, LEAVE_YEAR_LOCK } from '../utils/leaveYearAccounting';
+import { FIRST_LEAVE_YEAR, getAnnualUsage, getLeaveDaysInYear, getOpeningFingerprint, leaveDateKey, LEAVE_YEAR_LOCK } from '../utils/leaveYearAccounting';
+import { WorkScheduleChange } from '../models/WorkScheduleChange.model';
+import { getLeaveHoursInYear, getScheduledHours } from '../utils/workSchedule';
+import { applyWorkScheduleChange } from './workSchedule.service';
 
 const numberOr = (value: number | null | undefined, fallback = 0) => Number(value ?? fallback);
 const roundDays = (value: number) => Math.round(value * 100000000) / 100000000;
@@ -41,19 +44,32 @@ export class LeaveYearOpeningService {
     if (!Number.isInteger(year) || year < FIRST_LEAVE_YEAR || year > liveYear) {
       throw new LeaveYearNotOpenError(`Rok ${year} nie został jeszcze otwarty. Kadry muszą zatwierdzić jego przygotowanie.`);
     }
-    const [users, snapshots, requests] = await Promise.all([
+    const [users, snapshots, requests, schedules] = await Promise.all([
       manager.getRepository(User).find({ order: { last_name: 'ASC', first_name: 'ASC' } }),
       manager.getRepository(LeaveYearBalance).find({ where: { year: LessThanOrEqual(year) } }),
       this.usage(manager, FIRST_LEAVE_YEAR, year),
+      manager.getRepository(WorkScheduleChange).find(),
     ]);
     const byUserYear = new Map(snapshots.map(row => [`${row.user_id}:${row.year}`, row]));
+    const usersById = new Map(users.map(user => [user.id, user]));
+    const schedulesByUser = new Map(users.map(user => [user.id, schedules.filter(change => change.user_id === user.id)]));
     const yearlyUsage = new Map(Array.from({ length: year - FIRST_LEAVE_YEAR + 1 }, (_, i) => {
       const usageYear = FIRST_LEAVE_YEAR + i;
-      return [usageYear, getAnnualUsage(requests, usageYear)] as const;
+      return [usageYear, getAnnualUsage(requests, usageYear, request => {
+        const user = usersById.get(request.user_id);
+        const changes = schedulesByUser.get(request.user_id) || [];
+        if (changes.length === 0) return getLeaveDaysInYear(request, usageYear);
+        const snapshot = byUserYear.get(`${request.user_id}:${usageYear}`);
+        const hpd = numberOr(usageYear === liveYear ? user?.working_hours_per_day : snapshot?.working_hours_per_day, 8);
+        return roundDays(getLeaveHoursInYear(request, usageYear, date => getScheduledHours(
+          changes, date, numberOr(user?.working_hours_per_day, 8),
+        )) / hpd);
+      })] as const;
     }));
 
     return users.map(user => {
       let remaining = 0;
+      let previousHours = numberOr(user.working_hours_per_day, 8);
       let result;
       for (let allocationYear = FIRST_LEAVE_YEAR; allocationYear <= year; allocationYear++) {
         const snapshot = byUserYear.get(`${user.id}:${allocationYear}`);
@@ -64,10 +80,11 @@ export class LeaveYearOpeningService {
           ? allocationYear === liveYear ? snapshot || user : snapshot
           : undefined;
         const usage = yearlyUsage.get(allocationYear)?.get(user.id);
+        const hoursPerDay = raw ? numberOr(allocationYear === liveYear ? user.working_hours_per_day : raw.working_hours_per_day, 8) : 8;
         const annualLeave = raw ? numberOr(raw.annual_leave_days, 20) : 0;
         const adjustment = numberOr(snapshot?.carryover_adjustment);
         const carriedOver = snapshot?.carryover_source_year != null
-          ? roundDays(Math.max(0, remaining + adjustment))
+          ? roundDays(Math.max(0, remaining * previousHours / hoursPerDay + adjustment))
           : raw ? numberOr(raw.carried_over_days) : 0;
         const usedBaseline = raw ? numberOr(raw.used_leave_days) : 0;
         const usedRequests = usage?.used ?? 0;
@@ -80,7 +97,7 @@ export class LeaveYearOpeningService {
           id: user.id, firstName: user.first_name, lastName: user.last_name, email: user.email,
           department: user.department, position: user.position, avatarUrl: user.avatar_url,
           isActive: user.is_active, year: allocationYear,
-          hoursPerDay: raw ? numberOr(allocationYear === liveYear ? user.working_hours_per_day : raw.working_hours_per_day, 8) : 8,
+          hoursPerDay,
           employmentFraction: allocationYear === liveYear ? user.employment_fraction ?? null : raw?.employment_fraction ?? null,
           annualLeave, carriedOver, usedBaseline, usedRequests, usedDays, available: remaining,
           remoteAllowance, remoteUsedBaseline: remoteBaseline, remoteUsedRequests,
@@ -92,6 +109,7 @@ export class LeaveYearOpeningService {
           carriedOverRemaining: roundDays(Math.max(0, carriedOver - usedDays)),
           annualRemaining: roundDays(Math.max(0, annualLeave - Math.max(0, usedDays - carriedOver))),
         };
+        previousHours = hoursPerDay;
       }
       return result!;
     });
@@ -258,9 +276,9 @@ export class LeaveYearOpeningService {
     annualLeaveDays?: number; carriedOverDays?: number; usedLeaveDays?: number;
     remoteWorkDays?: number; usedRemoteDays?: number;
     employmentFraction?: string | null; workingHoursPerDay?: number;
-  }, expectedYear = getLeaveCalendarYear(this.clock())) {
-    await this.ensureOpenings();
-    return AppDataSource.transaction(async manager => {
+  }, expectedYear = getLeaveCalendarYear(this.clock()), transactionManager?: EntityManager) {
+    if (!transactionManager) await this.ensureOpenings();
+    const update = async (manager: EntityManager) => {
       await this.lock(manager);
       const year = getLeaveCalendarYear(this.clock());
       if (expectedYear !== year) throw new Error('Rok formularza zmienił się. Odśwież plany urlopowe.');
@@ -272,7 +290,9 @@ export class LeaveYearOpeningService {
         used_leave_days: current.usedBaseline, remote_work_days: current.remoteAllowance,
         used_remote_days: current.remoteUsedBaseline,
       });
-      let adjustment = current.carryoverAdjustment;
+      const previousHours = Number(user.working_hours_per_day) || 8;
+      const scheduleChanged = await applyWorkScheduleChange(manager, user, data, this.clock());
+      let adjustment = current.carryoverAdjustment * previousHours / Number(user.working_hours_per_day);
       const fields = {
         annualLeaveDays: 'annual_leave_days', carriedOverDays: 'carried_over_days',
         usedLeaveDays: 'used_leave_days', remoteWorkDays: 'remote_work_days', usedRemoteDays: 'used_remote_days',
@@ -280,25 +300,19 @@ export class LeaveYearOpeningService {
       for (const [input, column] of Object.entries(fields) as [keyof typeof fields, typeof fields[keyof typeof fields]][]) {
         if (data[input] !== undefined) {
           validateLeavePlanAllowance(data[input], 'Wartość puli');
-          user[column] = data[input]!;
+          // Formularze starszej wersji przesyłają także niezmienione pola salda.
+          const previousValue = column === 'annual_leave_days' ? current.annualLeave
+            : column === 'carried_over_days' ? current.carriedOver
+              : column === 'used_leave_days' ? current.usedBaseline
+                : column === 'remote_work_days' ? current.remoteAllowance : current.remoteUsedBaseline;
+          if (!scheduleChanged || data[input] !== previousValue) user[column] = data[input]!;
         }
       }
-      if (data.employmentFraction !== undefined) {
-        user.employment_fraction = data.employmentFraction || null;
-        const [numerator, denominator = 1] = (data.employmentFraction || '1').split('/').map(Number);
-        if (numerator > 0 && denominator > 0) user.working_hours_per_day = Math.round(8 * numerator / denominator * 100) / 100;
-      }
-      if (data.workingHoursPerDay !== undefined) {
-        if (!Number.isFinite(data.workingHoursPerDay) || data.workingHoursPerDay <= 0 || data.workingHoursPerDay > 24) {
-          throw new Error('Podaj prawidłowy dzienny wymiar pracy.');
-        }
-        user.working_hours_per_day = data.workingHoursPerDay;
-      }
-      if (data.carriedOverDays !== undefined) {
+      if (data.carriedOverDays !== undefined && year > FIRST_LEAVE_YEAR) {
         const previous = (await this.balances(manager, year - 1)).find(row => row.id === userId)!;
-        adjustment = data.carriedOverDays - previous.available;
+        adjustment = user.carried_over_days - previous.available * previous.hoursPerDay / Number(user.working_hours_per_day);
       }
-      await manager.getRepository(LeaveYearBalance).upsert({ user_id: userId, year,
+      if (year > FIRST_LEAVE_YEAR) await manager.getRepository(LeaveYearBalance).upsert({ user_id: userId, year,
         annual_leave_days: user.annual_leave_days, carried_over_days: user.carried_over_days,
         used_leave_days: user.used_leave_days, remote_work_days: user.remote_work_days,
         used_remote_days: user.used_remote_days, working_hours_per_day: user.working_hours_per_day,
@@ -313,7 +327,8 @@ export class LeaveYearOpeningService {
         working_hours_per_day: user.working_hours_per_day,
       });
       return user;
-    });
+    };
+    return transactionManager ? update(transactionManager) : AppDataSource.transaction(update);
   }
 }
 

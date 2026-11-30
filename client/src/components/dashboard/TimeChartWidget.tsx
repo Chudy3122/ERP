@@ -5,7 +5,8 @@ import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTheme } from '../../contexts/ThemeContext';
 import WidgetCard from '../widgets/WidgetCard';
-import { getCurrentEntry, getUserLeaveRequests, getUserTimeEntries } from '../../api/time.api';
+import { getCurrentEntry, getUserLeaveRequests, getUserTimeEntries, getWorkSchedule } from '../../api/time.api';
+import { getScheduledHours } from '../../utils/workSchedule';
 import { getMyWorkLogs } from '../../api/worklog.api';
 import { LeaveStatus, LeaveType, TimeEntry, TimeEntryStatus } from '../../types/time.types';
 import { WorkLogType } from '../../types/worklog.types';
@@ -186,11 +187,12 @@ const TimeChartWidget = () => {
 
       const { start, end } = getCurrentWeekRange(weekOffset);
 
-      const [entries, workLogs, leaveRequests, activeEntry] = await Promise.all([
+      const [entries, workLogs, leaveRequests, activeEntry, schedule] = await Promise.all([
         getUserTimeEntries(start.toISOString(), end.toISOString()),
         getMyWorkLogs(getLocalDateKey(start), getLocalDateKey(end)),
         getUserLeaveRequests(),
         getCurrentEntry(),
+        getWorkSchedule(),
       ]);
       setCurrentEntry(activeEntry);
 
@@ -230,7 +232,7 @@ const TimeChartWidget = () => {
           overtimeByDate[logDate] = (overtimeByDate[logDate] || 0) + minutes;
         });
 
-      const plannedMinutes = (Number(user?.working_hours_per_day) || 8) * 60;
+      const plannedMinutesOn = (date: string) => getScheduledHours(schedule, date, Number(user?.working_hours_per_day) || 8) * 60;
       const leaveByDate: Record<string, number> = {};
       leaveRequests
         .filter((request) =>
@@ -243,12 +245,14 @@ const TimeChartWidget = () => {
 
           for (let d = new Date(leaveStart); d <= leaveEnd; d.setDate(d.getDate() + 1)) {
             const dateKey = getLocalDateKey(d);
+            const plannedMinutes = plannedMinutesOn(dateKey);
             leaveByDate[dateKey] = Math.min(plannedMinutes, (leaveByDate[dateKey] || 0) + plannedMinutes);
           }
         });
 
       dates.forEach(date => {
         const dateStr = getLocalDateKey(date);
+        const plannedMinutes = plannedMinutesOn(dateStr);
         const weekendDay = isWeekend(date);
         const timeEntryMinutes = entriesByDate[dateStr] || 0;
         const reportedOvertimeMinutes = overtimeByDate[dateStr] || 0;

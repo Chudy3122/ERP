@@ -8,7 +8,11 @@ import { LeaveYearOpening } from '../models/LeaveYearOpening.model';
 import { LeaveYearBalance } from '../models/LeaveYearBalance.model';
 import { LeaveYearPlan } from '../models/LeaveYearPlan.model';
 import { LeaveRequest, LeaveType, LeaveStatus } from '../models/LeaveRequest.model';
-import { LeaveYearOpeningService } from './leaveYearOpening.service';
+import { LeaveYearOpeningService, leaveYearOpeningService } from './leaveYearOpening.service';
+import { WorkScheduleChange } from '../models/WorkScheduleChange.model';
+import adminService from './admin.service';
+import { EmployeeService } from './employee.service';
+import { getLeaveHoursInYear, getScheduledHours, warsawDateKey, resolveWorkingHours } from '../utils/workSchedule';
 import { getLeaveDaysInYear } from '../utils/leaveYearAccounting';
 
 type Row = Record<string, unknown>;
@@ -60,6 +64,10 @@ function fixture(t: TestContext) {
           const where = typeof criteria === 'object' ? criteria
             : model === LeaveYearOpening ? { year: criteria } : { id: criteria };
           for (const row of table(model)) if (matches(row, where)) Object.assign(row, structuredClone(value));
+        },
+        async save(value: Row) {
+          await this.update({ id: value.id }, value);
+          return value;
         },
       };
     },
@@ -497,4 +505,140 @@ test('starszy zapis profilu pracownika nie może przywrócić puli i liczników 
   await f.service.ensureOpenings();
   assert.equal(f.table(User)[0].annual_leave_days, 20);
   assert.equal(f.table(User)[0].used_leave_days, 0);
+});
+
+test('zmiana 7 na 8 godzin 1 grudnia zachowuje saldo godzin i przelicza dni, bez zmiany starych wniosków', async t => {
+  const f = fixture(t);
+  Object.assign(f.table(User)[0], { working_hours_per_day: 7, employment_fraction: '7/8',
+    annual_leave_days: 26, carried_over_days: 0, used_leave_days: 20 });
+  f.table(LeaveRequest)[0].total_days = 1;
+  const requests = structuredClone(f.table(LeaveRequest));
+  const [before] = await f.service.getBalances(2026);
+  assert.equal(before.available, 5);
+  f.now('2026-12-01T06:00:00Z');
+  await f.service.updateCurrentAllocation('employee', { workingHoursPerDay: 8,
+    annualLeaveDays: 26, carriedOverDays: 0, usedLeaveDays: 20 }, 2026);
+  const [after] = await f.service.getBalances(2026);
+  assert.equal(after.hoursPerDay, 8);
+  assert.equal(after.employmentFraction, '1');
+  assert.equal(after.available, 4.375);
+  assert.equal(after.available * 8, before.available * 7);
+  assert.equal(after.usedRequests, 0.875);
+  assert.equal(after.usedBaseline, 17.5);
+  assert.equal(after.annualLeave, 22.75);
+  assert.equal(after.remoteAvailable, before.remoteAvailable);
+  assert.deepEqual(f.table(LeaveRequest), requests);
+  assert.equal(f.table(WorkScheduleChange)[0].effective_from, '2026-12-01');
+});
+
+test('stare, nowe i oczekujące wnioski wykorzystują etat z daty nieobecności, nie daty zatwierdzenia', async t => {
+  const f = fixture(t);
+  Object.assign(f.table(User)[0], { working_hours_per_day: 7, employment_fraction: '7/8' });
+  f.table(LeaveRequest).push(
+    { user_id: 'employee', start_date: '2026-12-02', end_date: '2026-12-02', total_days: 1, status: 'pending', leave_type: 'vacation' },
+    { user_id: 'employee', start_date: '2026-11-30', end_date: '2026-12-02', total_days: 3, status: 'approved', leave_type: 'personal' },
+  );
+  f.now('2026-12-01T06:00:00Z');
+  await f.service.updateCurrentAllocation('employee', { employmentFraction: '1' }, 2026);
+  const [balance] = await f.service.getBalances(2026);
+  assert.equal(balance.usedRequests, 8 * 7 / 8 + 23 / 8);
+  assert.equal(balance.pendingDays, 1);
+  f.table(LeaveRequest)[1].status = 'approved';
+  const [approved] = await f.service.getBalances(2026);
+  assert.equal(approved.available, balance.available - 1);
+  assert.equal(approved.pendingDays, 0);
+});
+
+test('ponowny zapis i dwie zmiany jednego dnia nie powielają przeliczenia ani nie gubią starego etatu', async t => {
+  const f = fixture(t);
+  Object.assign(f.table(User)[0], { working_hours_per_day: 7, employment_fraction: '7/8' });
+  const [before] = await f.service.getBalances(2026);
+  f.now('2026-12-01T06:00:00Z');
+  await f.service.updateCurrentAllocation('employee', { workingHoursPerDay: 8 }, 2026);
+  const [first] = await f.service.getBalances(2026);
+  await f.service.updateCurrentAllocation('employee', { workingHoursPerDay: 8 }, 2026);
+  assert.equal((await f.service.getBalances(2026))[0].available, first.available);
+  await f.service.updateCurrentAllocation('employee', { workingHoursPerDay: 4 }, 2026);
+  const [second] = await f.service.getBalances(2026);
+  assert.equal(second.available * 4, before.available * 7);
+  assert.equal(f.table(WorkScheduleChange).length, 1);
+  assert.equal(f.table(WorkScheduleChange)[0].previous_hours, 7);
+  assert.equal(f.table(WorkScheduleChange)[0].hours_per_day, 4);
+});
+
+test('awaria zapisu wycofuje jednocześnie przeliczenie puli i historię etatu', async t => {
+  const f = fixture(t);
+  Object.assign(f.table(User)[0], { working_hours_per_day: 7, employment_fraction: '7/8' });
+  const original = structuredClone(f.table(User));
+  f.table(WorkScheduleChange);
+  f.fail();
+  await assert.rejects(() => f.service.updateCurrentAllocation('employee', { workingHoursPerDay: 8 }, 2026), /awaria/);
+  assert.deepEqual(f.table(User), original);
+  assert.equal(f.table(WorkScheduleChange).length, 0);
+});
+
+test('edycja godzin w szczegółach pracownika korzysta z tego samego przeliczenia', async t => {
+  const f = fixture(t);
+  Object.assign(f.table(User)[0], { working_hours_per_day: 7, employment_fraction: '7/8' });
+  const [before] = await f.service.getBalances(2026);
+  f.now('2026-12-01T06:00:00Z');
+  t.mock.method(leaveYearOpeningService, 'ensureOpenings', async () => undefined);
+  const update: typeof leaveYearOpeningService.updateCurrentAllocation = (id, data, _year, manager) =>
+    f.service.updateCurrentAllocation(id, data, 2026, manager);
+  t.mock.method(leaveYearOpeningService, 'updateCurrentAllocation', update);
+  t.mock.method(adminService, 'getUserById', async () => f.table(User)[0] as unknown as User);
+  await adminService.updateUser('employee', { working_hours_per_day: 8, annual_leave_days: 26 });
+  const [after] = await f.service.getBalances(2026);
+  assert.equal(after.employmentFraction, '1');
+  assert.equal(after.hoursPerDay, 8);
+  assert.equal(after.available * 8, before.available * 7);
+  const employeeService = new EmployeeService();
+  await employeeService.updateEmployeeProfile('employee', { working_hours_per_day: 7 }, 'hr-user');
+  assert.equal((await f.service.getBalances(2026))[0].available, before.available);
+});
+
+test('grudniowa zmiana etatu poprawnie przechodzi do 2027, bez zmiany rocznej puli zdalnej', async t => {
+  const f = fixture(t);
+  Object.assign(f.table(User)[0], { working_hours_per_day: 7, employment_fraction: '7/8' });
+  f.now('2026-12-01T06:00:00Z');
+  await f.service.updateCurrentAllocation('employee', { workingHoursPerDay: 8 }, 2026);
+  const [december] = await f.service.getBalances(2026);
+  await f.prepare();
+  f.now('2027-01-01T06:00:00Z');
+  const [january] = await f.service.getBalances(2027);
+  assert.equal(january.carriedOver, december.available);
+  assert.equal(january.annualLeave, 20);
+  assert.equal(january.remoteAvailable, 24);
+  const [history] = await f.service.getBalances(2026);
+  assert.equal(history.available, december.available);
+  f.now('2027-02-01T06:00:00Z');
+  await f.service.updateCurrentAllocation('employee', { workingHoursPerDay: 4 });
+  const [partTime] = await f.service.getBalances(2027);
+  assert.equal(partTime.available * 4, january.available * 8);
+  assert.equal((await f.service.getBalances(2026))[0].available, december.available);
+});
+
+test('wymiar na konkretne dni, godziny urlopu i granica dnia warszawskiego są poprawne', () => {
+  const changes = [{ user_id: 'test', effective_from: '2026-12-01', previous_hours: 7, hours_per_day: 8 }];
+  const hoursOn = (date: string) => getScheduledHours(changes, date, 8);
+  assert.equal(hoursOn('2026-11-30'), 7);
+  assert.equal(hoursOn('2026-12-01'), 8);
+  assert.equal(warsawDateKey(new Date('2026-11-30T23:00:00Z')), '2026-12-01');
+  const request = { start_date: '2026-11-30', end_date: '2026-12-02', total_days: 3, leave_type: 'vacation' } as unknown as LeaveRequest;
+  assert.equal(getLeaveHoursInYear(request, 2026, hoursOn), 23);
+  assert.equal(getLeaveHoursInYear({ ...request, start_date: new Date('2026-11-30'), end_date: new Date('2026-11-30'), hours: 2, total_days: 2 / 7,
+    leave_type: LeaveType.OCCASIONAL_HOURLY }, 2026, hoursOn), 2);
+  assert.equal(resolveWorkingHours(undefined, '7/8', 8), 7);
+  for (const invalid of [0, -1, 25, NaN, Infinity, 0.001]) assert.throws(() => resolveWorkingHours(invalid, undefined, 7));
+  for (const invalid of ['0', '-1/2', '1/0', 'abc', '4', '1/10000000']) assert.throws(() => resolveWorkingHours(undefined, invalid, 7));
+  assert.throws(() => resolveWorkingHours(8, '7/8', 7));
+});
+
+test('wniosek na przełomie roku rozlicza godziny według wymiaru w każdym dniu', () => {
+  const history = [{ user_id: 'employee', effective_from: '2027-01-01', previous_hours: 7, hours_per_day: 8 }];
+  const leave = { start_date: new Date('2026-12-28'), end_date: new Date('2027-01-05'),
+    total_days: 6, leave_type: LeaveType.VACATION, hours: null };
+  const hoursOn = (date: string) => getScheduledHours(history, date, 8);
+  assert.equal(getLeaveHoursInYear(leave, 2026, hoursOn), 28);
+  assert.equal(getLeaveHoursInYear(leave, 2027, hoursOn), 16);
 });
