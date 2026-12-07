@@ -86,6 +86,7 @@ router.get('/leave', timeController.getUserLeaveRequests);
 
 // Get leave balance
 router.get('/leave/balance', timeController.getUserLeaveBalance);
+router.get('/leave/my-year-plan', timeController.getPersonalLeaveYearPlan.bind(timeController));
 
 // Cancel leave request
 router.delete('/leave/:id', timeController.cancelLeaveRequest);

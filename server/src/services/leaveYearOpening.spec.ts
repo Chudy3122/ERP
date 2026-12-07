@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import '../types/express-types';
 import assert from 'node:assert/strict';
 import { test, TestContext } from 'node:test';
 import type { EntityManager } from 'typeorm';
@@ -14,6 +15,8 @@ import adminService from './admin.service';
 import { EmployeeService } from './employee.service';
 import { getLeaveHoursInYear, getScheduledHours, warsawDateKey, resolveWorkingHours } from '../utils/workSchedule';
 import { getLeaveDaysInYear } from '../utils/leaveYearAccounting';
+import timeController from '../controllers/time.controller';
+import type { Request, Response } from 'express';
 
 type Row = Record<string, unknown>;
 type TestModel = { readonly name: string };
@@ -641,4 +644,124 @@ test('wniosek na przełomie roku rozlicza godziny według wymiaru w każdym dniu
   const hoursOn = (date: string) => getScheduledHours(history, date, 8);
   assert.equal(getLeaveHoursInYear(leave, 2026, hoursOn), 28);
   assert.equal(getLeaveHoursInYear(leave, 2027, hoursOn), 16);
+});
+
+test('własny plan uwzględnia styczniowe wnioski bez zmiany salda i danych 2026', async t => {
+  const f = fixture(t);
+  f.table(LeaveRequest).push(
+    { user_id: 'employee', start_date: '2027-01-04', end_date: '2027-01-05', total_days: 2, status: 'approved', leave_type: 'vacation' },
+    { user_id: 'employee', start_date: '2027-01-11', end_date: '2027-01-13', total_days: 3, status: 'pending', leave_type: 'personal' },
+    { user_id: 'employee', start_date: '2027-01-14', end_date: '2027-01-14', total_days: 1, status: 'approved', leave_type: 'remote_work' },
+    { user_id: 'employee', start_date: '2027-01-15', end_date: '2027-01-15', total_days: 1, status: 'rejected', leave_type: 'vacation' },
+    { user_id: 'employee', start_date: '2027-01-18', end_date: '2027-01-18', total_days: 1, status: 'cancelled', leave_type: 'vacation' },
+  );
+  const before = [User, LeaveRequest, LeaveYearPlan, LeaveYearBalance, LeaveYearOpening]
+    .map(model => structuredClone(f.table(model)));
+  const plan = await f.service.getPersonalPlan('employee', 2027);
+  assert.deepEqual(plan, {
+    year: 2027, sourceYear: 2026, status: 'draft', planSaved: false, hoursPerDay: 8,
+    annualLeave: 26, carriedOver: 11, carriedOverEstimated: true,
+    approvedDays: 2, pendingDays: 3, available: 35, availableAfterPending: 32,
+  });
+  assert.deepEqual([User, LeaveRequest, LeaveYearPlan, LeaveYearBalance, LeaveYearOpening]
+    .map(model => f.table(model)), before);
+  assert.equal((await f.service.getBalances(2026))[0].available, 11);
+  assert.equal(f.writes(), 0);
+});
+
+test('własny podgląd respektuje zapisany limit i zatwierdzenie planu bez otwierania roku', async t => {
+  const f = fixture(t);
+  await f.service.savePlan('employee', 2027, 20, 'hr-user');
+  const saved = await f.service.getPersonalPlan('employee', 2027);
+  assert.equal(saved.annualLeave, 20);
+  assert.equal(saved.planSaved, true);
+  assert.equal(saved.status, 'draft');
+  assert.equal(saved.availableAfterPending, 31);
+  await f.prepare();
+  const confirmed = await f.service.getPersonalPlan('employee', 2027);
+  assert.equal(confirmed.status, 'approved');
+  assert.equal(f.table(LeaveYearOpening)[0].opened_at, null);
+  assert.equal(f.writes(), 0);
+});
+
+test('wniosek na przełomie roku trafia do prognozy tylko w części przypadającej na nowy rok', async t => {
+  const f = fixture(t);
+  f.table(LeaveRequest).push({ user_id: 'employee', start_date: '2026-12-31', end_date: '2027-01-05',
+    total_days: 3, status: 'approved', leave_type: 'vacation' });
+  const plan = await f.service.getPersonalPlan('employee', 2027);
+  assert.equal(plan.carriedOver, 10);
+  assert.equal(plan.approvedDays, 2);
+  assert.equal(plan.availableAfterPending, 34);
+  assert.equal(f.writes(), 0);
+});
+
+test('prognoza nie dubluje zatwierdzonych dni, a anulowanie przywraca przewidywane saldo', async t => {
+  const f = fixture(t);
+  f.table(LeaveRequest).push({ user_id: 'employee', start_date: '2027-01-04', end_date: '2027-01-05',
+    total_days: 2, status: 'pending', leave_type: 'vacation' });
+  const pending = await f.service.getPersonalPlan('employee', 2027);
+  assert.equal(pending.pendingDays, 2);
+  assert.equal(pending.availableAfterPending, 35);
+  f.table(LeaveRequest)[1].status = 'approved';
+  const approved = await f.service.getPersonalPlan('employee', 2027);
+  assert.equal(approved.pendingDays, 0);
+  assert.equal(approved.approvedDays, 2);
+  assert.equal(approved.availableAfterPending, pending.availableAfterPending);
+  f.table(LeaveRequest)[1].status = 'cancelled';
+  assert.equal((await f.service.getPersonalPlan('employee', 2027)).availableAfterPending, 37);
+});
+
+test('własny plan obsługuje limit zerowy i nie zwraca ujemnego salda', async t => {
+  const f = fixture(t);
+  f.table(User)[0].used_leave_days = 23;
+  await f.service.savePlan('employee', 2027, 0, 'hr-user');
+  f.table(LeaveRequest).push({ user_id: 'employee', start_date: '2027-01-04', end_date: '2027-01-05',
+    total_days: 2, status: 'pending', leave_type: 'vacation' });
+  const plan = await f.service.getPersonalPlan('employee', 2027);
+  assert.equal(plan.annualLeave, 0);
+  assert.equal(plan.carriedOver, 0);
+  assert.equal(plan.pendingDays, 2);
+  assert.equal(plan.availableAfterPending, 0);
+});
+
+test('własny plan ogranicza zakres roku i nie zwraca cudzych danych', async t => {
+  const f = fixture(t);
+  f.table(User).push({ ...structuredClone(f.table(User)[0]), id: 'other', email: 'private@example.test', annual_leave_days: 30 });
+  f.table(LeaveRequest).push({ user_id: 'other', start_date: '2027-01-04', end_date: '2027-01-05',
+    total_days: 2, status: 'pending', leave_type: 'vacation' });
+  const plan = await f.service.getPersonalPlan('employee', 2027);
+  assert.equal(plan.pendingDays, 0);
+  assert(!('rows' in plan));
+  assert(!('fingerprint' in plan));
+  assert(!JSON.stringify(plan).includes('private@example.test'));
+  for (const year of [2026, 2028, NaN, 2027.5]) {
+    await assert.rejects(() => f.service.getPersonalPlan('employee', year), /następny rok/);
+  }
+  await assert.rejects(() => f.service.getPersonalPlan('missing', 2027), /Nie znaleziono/);
+  assert.equal(f.writes(), 0);
+});
+
+test('endpoint własnego planu ignoruje userId z zapytania i używa tożsamości z sesji', async t => {
+  const f = fixture(t);
+  const calls: string[] = [];
+  t.mock.method(leaveYearOpeningService, 'getPersonalPlan', async (id: string, year: number) => {
+    calls.push(id);
+    return f.service.getPersonalPlan(id, year);
+  });
+  let status = 200;
+  let body: { success: boolean; data?: { year: number }; message?: string } | undefined;
+  const res = {
+    status(code: number) { status = code; return this; },
+    json(value: typeof body) { body = value; return this; },
+  } as unknown as Response;
+  const req = { user: { userId: 'employee', role: 'pracownik' }, query: { year: '2027', userId: 'other' } } as unknown as Request;
+  await timeController.getPersonalLeaveYearPlan(req, res);
+  assert.deepEqual(calls, ['employee']);
+  assert.equal(status, 200);
+  assert.equal(body?.success, true);
+  assert.equal(body?.data?.year, 2027);
+  req.query.year = ['2027', '2028'];
+  await timeController.getPersonalLeaveYearPlan(req, res);
+  assert.equal(status, 400);
+  assert.equal(body?.success, false);
 });

@@ -8,6 +8,7 @@ import timeRoutes from '../routes/time.routes';
 import timeController from '../controllers/time.controller';
 import { TimeService } from './time.service';
 import { LeaveYearNotOpenError } from './leaveYearOpening.service';
+import { authMiddleware } from '../middleware/auth.middleware';
 import {
   buildLeaveYearPlan, getLeaveCalendarYear, validateLeavePlanAllowance,
 } from '../utils/leaveYearPlans';
@@ -64,6 +65,26 @@ test('trasy planów i zatwierdzania otwarcia dopuszczają wyłącznie administra
       assert.equal(statusCode, allowed ? 200 : 403);
     }
   }
+});
+
+test('odczyt własnego planu jest za uwierzytelnieniem, bez uprawnień zarządzania cudzymi planami', async () => {
+  const routes = timeRoutes as unknown as {
+    stack: { handle: RequestHandler; route?: { path: string; stack: { handle: RequestHandler }[] } }[];
+  };
+  const authIndex = routes.stack.findIndex(layer => layer.handle === authMiddleware);
+  const planIndex = routes.stack.findIndex(layer => layer.route?.path === '/leave/my-year-plan');
+  assert(authIndex >= 0 && planIndex > authIndex);
+  assert.equal(routes.stack[planIndex].route?.stack.length, 1);
+  let continued = false;
+  let status = 200;
+  const req = { headers: {} } as unknown as Request;
+  const res = {
+    status(code: number) { status = code; return this; },
+    json() { return this; },
+  } as unknown as Response;
+  await authMiddleware(req, res, () => { continued = true; });
+  assert.equal(status, 401);
+  assert.equal(continued, false);
 });
 
 test('formularz ze starym rokiem nie może nadpisać bieżącej puli', async t => {

@@ -7,6 +7,7 @@ import type {
   LeaveBalance,
   LeaveOverviewRow,
   LeaveYearOpeningPreview,
+  PersonalLeaveYearPlan,
   ClockInRequest,
   ClockOutRequest,
   CreateLeaveRequest,
@@ -263,6 +264,11 @@ export const addLeaveComment = async (requestId: string, content: string): Promi
 export const getUserLeaveBalance = async (year?: number): Promise<LeaveBalance> => {
   const params = year ? `?year=${year}` : '';
   const response = await apiClient.get(`/time/leave/balance${params}`);
+  return response.data.data;
+};
+
+export const getPersonalLeaveYearPlan = async (year: number): Promise<PersonalLeaveYearPlan> => {
+  const response = await apiClient.get('/time/leave/my-year-plan', { params: { year } });
   return response.data.data;
 };
 

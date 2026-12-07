@@ -859,6 +859,23 @@ export class TimeController {
   }
 
   /**
+   * Podgląd własnego planu na następny rok, bez otwierania roku i zmiany sald.
+   */
+  async getPersonalLeaveYearPlan(req: Request, res: Response): Promise<void> {
+    try {
+      const year = typeof req.query.year === 'string' && /^\d{4}$/.test(req.query.year)
+        ? Number(req.query.year) : NaN;
+      const data = await leaveYearOpeningService.getPersonalPlan(req.user!.userId, year);
+      res.json({ success: true, data });
+    } catch (error: unknown) {
+      res.status(error instanceof LeaveYearNotOpenError ? 423 : 400).json({
+        success: false,
+        message: error instanceof Error ? error.message : 'Nie udało się pobrać własnego planu urlopowego.',
+      });
+    }
+  }
+
+  /**
    * Leave plan overview for all users (admin/kadry)
    * GET /api/time/leave/overview?year=2026
    */

@@ -176,6 +176,21 @@ export interface LeaveYearOpeningPreview {
   isDue: boolean;
 }
 
+export interface PersonalLeaveYearPlan {
+  year: number;
+  sourceYear: number;
+  status: 'draft' | 'approved' | 'opened';
+  planSaved: boolean;
+  hoursPerDay: number;
+  annualLeave: number;
+  carriedOver: number;
+  carriedOverEstimated: boolean;
+  approvedDays: number;
+  pendingDays: number;
+  available: number;
+  availableAfterPending: number;
+}
+
 export interface ClockInRequest {
   notes?: string;
   expectedClockIn?: string;

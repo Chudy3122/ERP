@@ -12,6 +12,7 @@ import type { ReportRequestStatus, ReportStatusFilter } from '../utils/absenceRe
 import { createAbsenceReportPdf } from '../utils/absenceReportPdf';
 import { isAxiosError } from 'axios';
 import MainLayout from '../components/layout/MainLayout';
+import LeaveYearPlanSummary from '../components/absences/LeaveYearPlanSummary';
 import ResetFiltersButton from '../components/common/ResetFiltersButton';
 import {
   Calendar,
@@ -301,6 +302,8 @@ const Absences = () => {
   const [pendingRequests, setPendingRequests] = useState<LeaveRequest[]>([]);
   const [balance, setBalance] = useState<LeaveBalance | null>(null);
   const [balanceError, setBalanceError] = useState('');
+  const [yearPlanRefreshKey, setYearPlanRefreshKey] = useState(0);
+  const [showNextYearPlan, setShowNextYearPlan] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
   const [activeTab, setActiveTab] = useState<AbsenceTab>(() => {
@@ -578,6 +581,7 @@ const Absences = () => {
         const opening = await timeApi.getLeaveYearOpening(managementYear);
         setManagementOpening(opening);
         setOverviewRows(opening.rows);
+        if (row.id === user?.id) setYearPlanRefreshKey(value => value + 1);
         setManagementSuccess(`Zapisano plan na ${managementYear} rok dla ${formatUserName(row)}.`);
         return;
       }
@@ -590,6 +594,7 @@ const Absences = () => {
 
       await loadLeaveOverview();
       await loadData();
+      setYearPlanRefreshKey(value => value + 1);
       if (row.id === user?.id) await refreshToken();
       setManagementSuccess(`Zapisano plan dla ${formatUserName(row)}.`);
     } catch (error) {
@@ -607,6 +612,7 @@ const Absences = () => {
       const result = await timeApi.confirmLeaveYearOpening(managementOpening.year, managementOpening.fingerprint);
       setManagementOpening(result);
       setOverviewRows(result.rows);
+      setYearPlanRefreshKey(value => value + 1);
       setManagementSuccess(result.status === 'opened'
         ? `Otwarto rok ${result.year}. Bilans ${result.sourceYear} zachowano w historii.`
         : `Przygotowanie ${result.year} zatwierdzone. Otwarcie nastąpi najwcześniej 1 stycznia ${result.year}.`);
@@ -797,6 +803,7 @@ const Absences = () => {
 
   const refreshLeaveViews = async () => {
     await loadData();
+    setYearPlanRefreshKey(value => value + 1);
 
     if (canViewAllAbsences) {
       timeApi.getAllLeaveRequests()
@@ -1209,6 +1216,7 @@ const Absences = () => {
   const balanceCards = [
     {
       label: `Urlop bieżący ${balance?.year || currentLeaveYear}`,
+      showYearPlanToggle: true,
       value: formatLeaveWorkdays(balance?.annualLeave, hpd),
       hint: balance ? fmtHrs(balance.annualLeave) : undefined,
       icon: <Calendar className="h-5 w-5 text-blue-600" />,
@@ -1445,7 +1453,22 @@ const Absences = () => {
                   </div>
                   <div className="min-w-0">
                     <p className={`break-words text-2xl font-bold ${card.valueColor}`}>{card.value ?? '-'}</p>
-                    <p className="text-xs text-gray-500 dark:text-gray-400">{card.label}</p>
+                    <div className="flex items-center gap-1">
+                      <p className="text-xs text-gray-500 dark:text-gray-400">{card.label}</p>
+                      {'showYearPlanToggle' in card && card.showYearPlanToggle && (
+                        <button
+                          type="button"
+                          aria-expanded={showNextYearPlan}
+                          aria-controls="next-year-leave-plan"
+                          aria-label={`Plan urlopowy na ${currentLeaveYear + 1}`}
+                          title={`${showNextYearPlan ? 'Ukryj' : 'Pokaż'} plan na ${currentLeaveYear + 1}`}
+                          onClick={() => setShowNextYearPlan(value => !value)}
+                          className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-gray-400 transition-colors hover:text-gray-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F7941D] dark:text-gray-500 dark:hover:text-gray-300"
+                        >
+                          <ChevronDown aria-hidden="true" className={`h-3 w-3 transition-transform ${showNextYearPlan ? 'rotate-180' : ''}`} />
+                        </button>
+                      )}
+                    </div>
                     {card.hint && (
                       <p className="mt-0.5 text-[11px] text-gray-400 dark:text-gray-500">{card.hint}</p>
                     )}
@@ -1458,6 +1481,18 @@ const Absences = () => {
                 </div>
               </div>
             ))}
+          </div>
+        )}
+
+        {user && (
+          <div id="next-year-leave-plan" hidden={!showNextYearPlan}>
+            {showNextYearPlan && (
+              <LeaveYearPlanSummary
+                key={`${user.id}:${currentLeaveYear + 1}`}
+                year={currentLeaveYear + 1}
+                refreshKey={yearPlanRefreshKey}
+              />
+            )}
           </div>
         )}
 

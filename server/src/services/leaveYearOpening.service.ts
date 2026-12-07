@@ -172,6 +172,30 @@ export class LeaveYearOpeningService {
     return this.preview(AppDataSource.manager, year);
   }
 
+  async getPersonalPlan(userId: string, year: number) {
+    if (year !== getLeaveCalendarYear(this.clock()) + 1) {
+      throw new Error('Wybierz następny rok kalendarzowy.');
+    }
+    // Odczyt prognozy nie otwiera roku ani nie zapisuje żadnych sald.
+    const preview = await this.preview(AppDataSource.manager, year);
+    const row = preview.rows.find(item => item.id === userId);
+    if (!row) throw new Error('Nie znaleziono planu urlopowego użytkownika.');
+    return {
+      year: preview.year,
+      sourceYear: preview.sourceYear,
+      status: preview.status,
+      planSaved: Boolean(row.planSaved),
+      hoursPerDay: row.hoursPerDay,
+      annualLeave: row.annualLeave,
+      carriedOver: row.carriedOver,
+      carriedOverEstimated: row.carriedOverEstimated,
+      approvedDays: row.usedRequests,
+      pendingDays: row.pendingDays,
+      available: row.available,
+      availableAfterPending: roundDays(Math.max(0, row.available - row.pendingDays)),
+    };
+  }
+
   async savePlan(userId: string, year: number, annualLeaveDays: unknown, actorId: string) {
     this.validateYear(year);
     validateLeavePlanAllowance(annualLeaveDays, 'Urlop bieżący');
