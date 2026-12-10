@@ -24,6 +24,17 @@ export interface WrappedResult {
 
 const RANKING_LIMIT = 10;
 
+// People left out of the rankings and team totals (matched by name, case-insensitive).
+const EXCLUDED_USERS: Array<[string, string]> = [['marcin', 'rokoszewski']];
+
+// SQL condition on the joined `users u`: active and not excluded. Values are constants, not user input.
+const INCLUDED_USER = [
+  'u.is_active = true',
+  ...EXCLUDED_USERS.map(
+    ([first, last]) => `NOT (LOWER(TRIM(u.first_name)) = '${first}' AND LOWER(TRIM(u.last_name)) = '${last}')`
+  ),
+].join(' AND ');
+
 // Year-end feature: switches off at 2027-01-01 00:00 Polish time (23:00 UTC on 31 Dec).
 const WRAPPED_ACTIVE_UNTIL_UTC = Date.UTC(2026, 11, 31, 23, 0, 0);
 
@@ -52,7 +63,8 @@ function getRange(period: WrappedPeriod, now = new Date()): { from: string; to: 
       to: toDateString(new Date(now.getFullYear() + 1, 0, 1)),
     };
   }
-  return { from: '1970-01-01', to: '2100-01-01' };
+  // "All time" still ends with the current year, so absences already booked for next year don't count.
+  return { from: '1970-01-01', to: toDateString(new Date(now.getFullYear() + 1, 0, 1)) };
 }
 
 function mapRows(rows: any[]): WrappedRankingEntry[] {
@@ -79,7 +91,7 @@ class WrappedService {
               COUNT(DISTINCT DATE(te.clock_in)) AS count
          FROM time_entries te
          JOIN users u ON u.id = te.user_id
-        WHERE u.is_active = true
+        WHERE ${INCLUDED_USER}
           AND te.clock_out IS NOT NULL
           AND te.status <> 'rejected'
           AND te.clock_in >= $1::timestamp
@@ -98,7 +110,7 @@ class WrappedService {
               COUNT(*) AS count
          FROM leave_requests lr
          JOIN users u ON u.id = lr.user_id
-        WHERE u.is_active = true
+        WHERE ${INCLUDED_USER}
           AND lr.status = 'approved'
           AND lr.start_date >= $1::date
           AND lr.start_date < $2::date
@@ -116,7 +128,7 @@ class WrappedService {
               COUNT(*) AS count
          FROM work_logs wl
          JOIN users u ON u.id = wl.user_id
-        WHERE u.is_active = true
+        WHERE ${INCLUDED_USER}
           AND wl.work_type = 'overtime'
           AND wl.work_date >= $1::date
           AND wl.work_date < $2::date
@@ -131,14 +143,15 @@ class WrappedService {
       `SELECT
          (SELECT COALESCE(SUM(te.duration_minutes), 0) / 60.0
             FROM time_entries te JOIN users u ON u.id = te.user_id
-           WHERE u.is_active = true AND te.clock_out IS NOT NULL AND te.status <> 'rejected'
+           WHERE ${INCLUDED_USER} AND te.clock_out IS NOT NULL AND te.status <> 'rejected'
              AND te.clock_in >= $1::timestamp AND te.clock_in < $2::timestamp) AS work_hours,
          (SELECT COALESCE(SUM(lr.total_days), 0)
             FROM leave_requests lr JOIN users u ON u.id = lr.user_id
+           WHERE ${INCLUDED_USER} AND lr.status = 'approved'
              AND lr.start_date >= $1::date AND lr.start_date < $2::date) AS absence_days,
          (SELECT COALESCE(SUM(wl.hours), 0)
             FROM work_logs wl JOIN users u ON u.id = wl.user_id
-           WHERE u.is_active = true AND wl.work_type = 'overtime'
+           WHERE ${INCLUDED_USER} AND wl.work_type = 'overtime'
              AND wl.work_date >= $1::date AND wl.work_date < $2::date) AS overtime_hours`,
       [from, to]
     );
