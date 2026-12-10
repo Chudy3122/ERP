@@ -7,6 +7,22 @@ import type { WrappedData, WrappedPeriod, WrappedRankingEntry } from '../../type
 /** Year-end feature: hidden from 1 January 2027 (local time). The API switches off at the same moment. */
 export const WRAPPED_ACTIVE_UNTIL = new Date(2027, 0, 1);
 
+/** Non-admins who also see ERP Wrapped. Keep in sync with EXTRA_VIEWERS in server/src/services/wrapped.service.ts. */
+const WRAPPED_EXTRA_VIEWERS: Array<[string, string]> = [
+  ['krzysztof', 'lenart'],
+  ['marcin', 'rokoszewski'],
+];
+
+export function canSeeWrapped(
+  user: { role?: string; first_name?: string | null; last_name?: string | null } | null | undefined
+): boolean {
+  if (!user || new Date() >= WRAPPED_ACTIVE_UNTIL) return false;
+  if (user.role === 'admin') return true;
+  const first = (user.first_name || '').trim().toLowerCase();
+  const last = (user.last_name || '').trim().toLowerCase();
+  return WRAPPED_EXTRA_VIEWERS.some(([f, l]) => f === first && l === last);
+}
+
 type CategoryKey ='work' | 'absences' | 'overtime';
 
 interface CategoryConfig {

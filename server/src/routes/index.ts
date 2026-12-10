@@ -8,6 +8,7 @@ import userStatusRoutes from './userStatus.routes';
 import notificationRoutes from './notification.routes';
 import notificationPreferenceRoutes from './notificationPreference.routes';
 import adminRoutes from './admin.routes';
+import wrappedRoutes from './wrapped.routes';
 import reportRoutes from './report.routes';
 import calendarRoutes from './calendar.routes';
 import meetingRoutes from './meeting.routes';
@@ -64,6 +65,7 @@ router.use('/notification-preferences', notificationPreferenceRoutes);
 
 // Admin routes
 router.use('/admin', adminRoutes);
+router.use('/wrapped', wrappedRoutes);
 
 // Report routes
 router.use('/reports', reportRoutes);

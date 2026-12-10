@@ -9,7 +9,7 @@ import ActivityStreamWidget from '../components/dashboard/ActivityStreamWidget';
 import OvertimeWidget from '../components/dashboard/OvertimeWidget';
 import ClockInWidget from '../components/dashboard/ClockInWidget';
 import DashboardQuickActions from '../components/dashboard/DashboardQuickActions';
-import ErpWrappedWidget, { WRAPPED_ACTIVE_UNTIL } from '../components/dashboard/ErpWrappedWidget';
+import ErpWrappedWidget, { canSeeWrapped } from '../components/dashboard/ErpWrappedWidget';
 import StatWidget from '../components/widgets/StatWidget';
 import * as notificationApi from '../api/notification.api';
 import * as timeApi from '../api/time.api';
@@ -29,9 +29,8 @@ const Dashboard = () => {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const { user } = useAuth();
-  const isAdmin = user?.role === 'admin';
-  // ERP Wrapped is a year-end feature: it switches itself off on 1 January 2027.
-  const showWrapped = isAdmin && new Date() < WRAPPED_ACTIVE_UNTIL;
+  // ERP Wrapped: admins + a few named people; switches itself off on 1 January 2027.
+  const showWrapped = canSeeWrapped(user);
   const fullName =[user?.first_name, user?.last_name].filter(Boolean).join(' ');
   const [currentDateTime, setCurrentDateTime] = useState(new Date());
   const [pendingLeaveCount, setPendingLeaveCount] = useState(0);
