@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { Sparkles, Clock, Palmtree, TrendingUp, X, Maximize2, Loader2, Play } from 'lucide-react';
+import { Sparkles, Clock, Palmtree, TrendingUp, X, Maximize2, Loader2, Play, Pause } from 'lucide-react';
 import * as adminApi from '../../api/admin.api';
 import { getFileUrl } from '../../api/axios-config';
 import type { WrappedData, WrappedPeriod, WrappedRankingEntry } from '../../types/admin.types';
@@ -266,6 +266,7 @@ const STORY_CSS = `
 .wr-pop { opacity: 0; animation: wr-pop .8s cubic-bezier(.2,.8,.2,1) forwards; }
 .wr-blob { animation: wr-float 9s ease-in-out infinite; }
 .wr-ring { animation: wr-spin 6s linear infinite; }
+.wr-paused, .wr-paused * { animation-play-state: paused !important; }
 `;
 
 function useCountUp(target: number, duration = 1500, delay = 400): number {
@@ -475,6 +476,7 @@ const WrappedStory = ({
   onClose: () => void;
 }) => {
   const [index, setIndex] = useState(0);
+  const [paused, setPaused] = useState(false);
   const slides = buildSlides(data, period, onFinish);
   const isLast = index === slides.length - 1;
 
@@ -484,7 +486,10 @@ const WrappedStory = ({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
-      else if (e.key === 'ArrowRight' || e.key === ' ') next();
+      else if (e.key === ' ' || e.key === 'p' || e.key === 'P') {
+        e.preventDefault();
+        setPaused((p) => !p);
+      } else if (e.key === 'ArrowRight') next();
       else if (e.key === 'ArrowLeft') prev();
     };
     window.addEventListener('keydown', onKey);
@@ -497,7 +502,7 @@ const WrappedStory = ({
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-0 sm:p-6">
       <style>{STORY_CSS}</style>
       <div
-        className={`relative flex h-full w-full max-w-[480px] cursor-pointer select-none flex-col overflow-hidden bg-gradient-to-br text-white shadow-2xl transition-colors duration-700 sm:h-[86vh] sm:rounded-3xl ${slide.bg}`}
+        className={`relative flex h-full w-full max-w-[480px] cursor-pointer select-none flex-col overflow-hidden bg-gradient-to-br text-white shadow-2xl transition-colors duration-700 sm:h-[86vh] sm:rounded-3xl ${slide.bg} ${paused ? 'wr-paused' : ''}`}
         onClick={(e) => {
           const rect = e.currentTarget.getBoundingClientRect();
           if (e.clientX - rect.left < rect.width / 3) prev();
@@ -529,6 +534,18 @@ const WrappedStory = ({
         <div className="relative z-10 flex items-center justify-between px-4 pt-3">
           <span className="text-xs font-semibold text-white/80">ERP Wrapped · {periodTitle(period)}</span>
           <div className="flex items-center gap-1">
+            {paused && <span className="mr-1 rounded-full bg-black/25 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide">Pauza</span>}
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                setPaused((p) => !p);
+              }}
+              className="rounded-full p-1.5 hover:bg-white/20"
+              aria-label={paused ? 'Wznów' : 'Pauza'}
+              title={paused ? 'Wznów (spacja)' : 'Pauza (spacja)'}
+            >
+              {paused ? <Play className="h-5 w-5 fill-current" /> : <Pause className="h-5 w-5 fill-current" />}
+            </button>
             <button
               onClick={(e) => {
                 e.stopPropagation();

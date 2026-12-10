@@ -111,7 +111,7 @@ class WrappedService {
          FROM leave_requests lr
          JOIN users u ON u.id = lr.user_id
         WHERE ${INCLUDED_USER}
-          AND lr.status = 'approved'
+          AND lr.status IN ('approved', 'pending')
           AND lr.start_date >= $1::date
           AND lr.start_date < $2::date
         GROUP BY lr.user_id, u.first_name, u.last_name, u.department, u.avatar_url
@@ -147,7 +147,7 @@ class WrappedService {
              AND te.clock_in >= $1::timestamp AND te.clock_in < $2::timestamp) AS work_hours,
          (SELECT COALESCE(SUM(lr.total_days), 0)
             FROM leave_requests lr JOIN users u ON u.id = lr.user_id
-           WHERE ${INCLUDED_USER} AND lr.status = 'approved'
+           WHERE ${INCLUDED_USER} AND lr.status IN ('approved', 'pending')
              AND lr.start_date >= $1::date AND lr.start_date < $2::date) AS absence_days,
          (SELECT COALESCE(SUM(wl.hours), 0)
             FROM work_logs wl JOIN users u ON u.id = wl.user_id
