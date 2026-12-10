@@ -1,8 +1,29 @@
 import { Request, Response } from 'express';
 import adminService from '../services/admin.service';
+import { wrappedService, WrappedPeriod, isWrappedActive } from '../services/wrapped.service';
 import { UserRole } from '../models/User.model';
 
 class AdminController {
+  /**
+   * ERP Wrapped rankings
+   * GET /api/admin/wrapped?period=month|year|all
+   */
+  async getWrapped(req: Request, res: Response): Promise<void> {
+    try {
+      if (!isWrappedActive()) {
+        res.status(410).json({ success: false, message: 'ERP Wrapped is no longer active' });
+        return;
+      }
+      const raw = String(req.query.period || 'year');
+      const period: WrappedPeriod = raw === 'month' || raw === 'all' ? raw : 'year';
+      const data = await wrappedService.getWrapped(period);
+      res.json({ success: true, data });
+    } catch (error) {
+      console.error('Error fetching wrapped rankings:', error);
+      res.status(500).json({ success: false, message: 'Failed to fetch wrapped rankings' });
+    }
+  }
+
   /**
    * Get all users
    * GET /api/admin/users

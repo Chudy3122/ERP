@@ -100,3 +100,26 @@ export interface UpdateUserData {
   mobile_allowed?: boolean;
   can_edit_boss_calendar?: boolean;
 }
+
+// ERP Wrapped — admin rankings
+export type WrappedPeriod = 'month' | 'year' | 'all';
+
+export interface WrappedRankingEntry {
+  user_id: string;
+  first_name: string;
+  last_name: string;
+  department: string | null;
+  avatar_url: string | null;
+  value: number;
+  count: number;
+}
+
+export interface WrappedData {
+  period: WrappedPeriod;
+  from: string;
+  to: string;
+  work: WrappedRankingEntry[];
+  absences: WrappedRankingEntry[];
+  overtime: WrappedRankingEntry[];
+  totals: { work_hours: number; absence_days: number; overtime_hours: number };
+}

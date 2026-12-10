@@ -6,6 +6,8 @@ import {
   UserActivity,
   CreateUserData,
   UpdateUserData,
+  WrappedData,
+  WrappedPeriod,
 } from '../types/admin.types';
 
 /**
@@ -131,4 +133,12 @@ export const sendPrank = async (
     prank_type: prankType,
   });
   return response.data;
+};
+
+/**
+ * ERP Wrapped rankings (admin only)
+ */
+export const getWrapped = async (period: WrappedPeriod = 'year'): Promise<WrappedData> => {
+  const response = await apiClient.get('/admin/wrapped', { params: { period } });
+  return response.data.data;
 };

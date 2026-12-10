@@ -9,6 +9,7 @@ import ActivityStreamWidget from '../components/dashboard/ActivityStreamWidget';
 import OvertimeWidget from '../components/dashboard/OvertimeWidget';
 import ClockInWidget from '../components/dashboard/ClockInWidget';
 import DashboardQuickActions from '../components/dashboard/DashboardQuickActions';
+import ErpWrappedWidget, { WRAPPED_ACTIVE_UNTIL } from '../components/dashboard/ErpWrappedWidget';
 import StatWidget from '../components/widgets/StatWidget';
 import * as notificationApi from '../api/notification.api';
 import * as timeApi from '../api/time.api';
@@ -28,7 +29,10 @@ const Dashboard = () => {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const { user } = useAuth();
-  const fullName = [user?.first_name, user?.last_name].filter(Boolean).join(' ');
+  const isAdmin = user?.role === 'admin';
+  // ERP Wrapped is a year-end feature: it switches itself off on 1 January 2027.
+  const showWrapped = isAdmin && new Date() < WRAPPED_ACTIVE_UNTIL;
+  const fullName =[user?.first_name, user?.last_name].filter(Boolean).join(' ');
   const [currentDateTime, setCurrentDateTime] = useState(new Date());
   const [pendingLeaveCount, setPendingLeaveCount] = useState(0);
   const [unreadNotifications, setUnreadNotifications] = useState(0);
@@ -90,17 +94,24 @@ const Dashboard = () => {
   return (
     <MainLayout title={t('dashboard.title')}>
       <div className="mx-auto max-w-[1600px]">
-        {/* Welcome Header */}
-        <div className="mb-6 px-5 py-4 text-center">
-          <p className="mb-1 text-xs font-semibold tracking-wide text-[#F7941D]">
-            {formattedDateTime}
-          </p>
-          <h1 className="text-2xl font-bold text-gray-900 dark:text-white">
-            Witaj, {fullName || user?.first_name || t('common.user', 'użytkowniku')}
-          </h1>
-          <p className="mx-auto mt-1 max-w-2xl text-sm text-gray-600 dark:text-gray-400">
-            {t('dashboard.subtitle')}
-          </p>
+        {/* Welcome Header (admins get the ERP Wrapped card on the left; the greeting stays centred) */}
+        <div className={`mb-6 ${showWrapped ? 'grid grid-cols-1 items-center gap-4 xl:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]' : ''}`}>
+          <div className={`px-5 py-4 text-center ${showWrapped ? 'xl:col-start-2 xl:row-start-1' : ''}`}>
+            <p className="mb-1 text-xs font-semibold tracking-wide text-[#F7941D]">
+              {formattedDateTime}
+            </p>
+            <h1 className="text-2xl font-bold text-gray-900 dark:text-white">
+              Witaj, {fullName || user?.first_name || t('common.user', 'użytkowniku')}
+            </h1>
+            <p className="mx-auto mt-1 max-w-2xl text-sm text-gray-600 dark:text-gray-400">
+              {t('dashboard.subtitle')}
+            </p>
+          </div>
+          {showWrapped && (
+            <div className="xl:col-start-1 xl:row-start-1">
+              <ErpWrappedWidget />
+            </div>
+          )}
         </div>
 
         {/* Quick Stats Row */}

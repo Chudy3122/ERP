@@ -19,6 +19,9 @@ router.get('/stats', adminController.getSystemStats);
 router.get('/online-count', adminController.getOnlineCount);
 router.get('/recent-registrations', adminController.getRecentRegistrations);
 
+// ERP Wrapped — rankings of work hours, absences and overtime (admin-only for now)
+router.get('/wrapped', adminController.getWrapped);
+
 // User management
 router.get('/users', adminController.getAllUsers);
 router.post('/users', adminController.createUser);
