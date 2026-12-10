@@ -6,6 +6,7 @@ import type { WrappedData, WrappedPeriod, WrappedRankingEntry } from '../../type
 
 /** Year-end feature: hidden from 1 January 2027 (local time). The API switches off at the same moment. */
 export const WRAPPED_ACTIVE_UNTIL = new Date(2027, 0, 1);
+const WRAPPED_YEAR = 2026;
 
 /** Non-admins who also see ERP Wrapped. Keep in sync with EXTRA_VIEWERS in server/src/services/wrapped.service.ts. */
 const WRAPPED_EXTRA_VIEWERS: Array<[string, string]> = [
@@ -38,7 +39,7 @@ interface CategoryConfig {
 const PERIODS: { key: WrappedPeriod; label: string }[] = [
   { key: 'month', label: 'Miesiąc' },
   { key: 'year', label: 'Rok' },
-  { key: 'all', label: 'Całość' },
+  { key: 'all', label: 'Cały 2026' },
 ];
 
 const MEDALS = ['🥇', '🥈', '🥉'];
@@ -104,11 +105,11 @@ function shortName(e: WrappedRankingEntry): string {
 function periodTitle(period: WrappedPeriod): string {
   const now = new Date();
   if (period === 'month') {
-    const month = now.toLocaleString('pl-PL', { month: 'long' });
-    return `${month.charAt(0).toUpperCase()}${month.slice(1)} ${now.getFullYear()}`;
+    const month = now.toLocaleString('pl-PL', { month: 'long', timeZone: 'Europe/Warsaw' });
+    return `${month.charAt(0).toUpperCase()}${month.slice(1)} ${WRAPPED_YEAR}`;
   }
-  if (period === 'year') return String(now.getFullYear());
-  return 'od początku';
+  if (period === 'year') return String(WRAPPED_YEAR);
+  return `cały ${WRAPPED_YEAR}`;
 }
 
 const Avatar = ({ entry, size = 'h-8 w-8' }: { entry: WrappedRankingEntry; size?: string }) => {
