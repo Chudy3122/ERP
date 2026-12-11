@@ -41,12 +41,13 @@ function countWorkingDays(from: string, through: string): number {
   return days;
 }
 
-/** Wymiar zatwierdzonego wniosku w przedziale [from, to), bez zmiany zapisanych danych. */
+/** Wymiar zatwierdzonego lub oczekującego wniosku w przedziale [from, to), bez zmiany danych. */
 export function getWrappedLeaveDays(request: WrappedLeaveRequest, range: WrappedRange): number {
   const storedDays = Number(request.total_days);
   const start = request.start_date;
   const end = request.end_date || start;
-  if (request.status !== 'approved' || !Number.isFinite(storedDays) || storedDays <= 0
+  if (!['approved', 'pending'].includes(request.status) || request.leave_type === 'holiday_saturday'
+    || !Number.isFinite(storedDays) || storedDays <= 0
     || start > end || end < range.from || start >= range.to) return 0;
 
   if (request.leave_type === 'occasional_hourly' || Number(request.hours) > 0) {

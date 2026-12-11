@@ -30,10 +30,22 @@ test('miesiąc pozostaje w 2026 i zmienia się zgodnie z czasem warszawskim', ()
   });
 });
 
-test('liczą się wyłącznie zatwierdzone wnioski, bez oczekujących, odrzuconych i anulowanych', () => {
-  assert.equal(getWrappedLeaveDays(leave(), yearRange), 2);
-  for (const status of ['pending', 'rejected', 'cancelled']) {
+test('liczą się zatwierdzone i oczekujące wnioski, bez odrzuconych i anulowanych', () => {
+  for (const status of ['approved', 'pending']) {
+    assert.equal(getWrappedLeaveDays(leave({ status }), yearRange), 2);
+  }
+  for (const status of ['rejected', 'cancelled', '', 'unknown']) {
     assert.equal(getWrappedLeaveDays(leave({ status }), yearRange), 0);
+  }
+});
+
+test('dzień wolny za święto w sobotę nie liczy się w Wrapped, niezależnie od statusu i zakresu', () => {
+  for (const status of ['approved', 'pending']) {
+    const request = leave({ leave_type: 'holiday_saturday', status });
+    for (const range of [yearRange, december]) {
+      assert.equal(getWrappedLeaveDays(request, range), 0);
+      assert.equal(getWrappedLeaveDays({ ...request, hours: 1 }, range), 0);
+    }
   }
 });
 
@@ -44,18 +56,22 @@ test('wniosek rozpoczęty w 2025 uwzględnia tylko dni przypadające na 2026', (
 });
 
 test('wniosek kończący się w 2027 nie dodaje styczniowych dni do 2026', () => {
-  const request = leave({ start_date: '2026-12-28', end_date: '2027-01-08', total_days: 8 });
-  assert.equal(getWrappedLeaveDays(request, yearRange), 4);
-  assert.equal(getWrappedLeaveDays(request, december), 4);
-  assert.equal(getWrappedLeaveDays(leave({ start_date: '2027-01-04', end_date: '2027-01-08', total_days: 5 }), yearRange), 0);
-  assert.equal(getWrappedLeaveDays(leave({ start_date: '2025-12-29', end_date: '2025-12-31', total_days: 3 }), yearRange), 0);
+  for (const status of ['approved', 'pending']) {
+    const request = leave({ start_date: '2026-12-28', end_date: '2027-01-08', total_days: 8, status });
+    assert.equal(getWrappedLeaveDays(request, yearRange), 4);
+    assert.equal(getWrappedLeaveDays(request, december), 4);
+    assert.equal(getWrappedLeaveDays(leave({ start_date: '2027-01-04', end_date: '2027-01-08', total_days: 5, status }), yearRange), 0);
+    assert.equal(getWrappedLeaveDays(leave({ start_date: '2025-12-29', end_date: '2025-12-31', total_days: 3, status }), yearRange), 0);
+  }
 });
 
 test('wniosek na przełomie miesięcy jest dzielony i nie znika przez datę rozpoczęcia', () => {
-  const request = leave({ start_date: '2026-11-30', end_date: '2026-12-04', total_days: 5 });
-  assert.equal(getWrappedLeaveDays(request, november), 1);
-  assert.equal(getWrappedLeaveDays(request, december), 4);
-  assert.equal(getWrappedLeaveDays(request, yearRange), 5);
+  for (const status of ['approved', 'pending']) {
+    const request = leave({ start_date: '2026-11-30', end_date: '2026-12-04', total_days: 5, status });
+    assert.equal(getWrappedLeaveDays(request, november), 1);
+    assert.equal(getWrappedLeaveDays(request, december), 4);
+    assert.equal(getWrappedLeaveDays(request, yearRange), 5);
+  }
 });
 
 test('weekendy i święta nie powiększają przyciętego wniosku, także Wigilia', () => {
@@ -112,26 +128,31 @@ function fixture(t: TestContext, rows: AbsenceRow[]) {
   return { calls, service: new WrappedService(() => new Date('2026-12-10T10:00:00Z')) };
 }
 
-test('ranking i suma korzystają z tych samych zatwierdzonych, przyciętych wniosków', async t => {
+test('ranking i suma korzystają z tych samych zatwierdzonych i oczekujących, przyciętych wniosków', async t => {
   const f = fixture(t, [
     absenceRow('anna', { start_date: '2026-11-30', end_date: '2026-12-04', total_days: 5 }),
-    absenceRow('anna', { status: 'pending', total_days: 100 }),
+    absenceRow('anna', { status: 'pending', total_days: 2 }),
+    absenceRow('anna', { leave_type: 'holiday_saturday' }),
+    absenceRow('anna', { leave_type: 'holiday_saturday', status: 'pending' }),
     absenceRow('anna', { status: 'cancelled', total_days: 100 }),
     absenceRow('anna', { status: 'rejected', total_days: 100 }),
     absenceRow('jan', { start_date: '2026-12-28', end_date: '2027-01-08', total_days: 8 }),
     absenceRow('jan', { start_date: '2027-01-04', end_date: '2027-01-05' }),
+    absenceRow('ola', { status: 'pending', start_date: '2026-12-09', end_date: '2026-12-11', total_days: 3 }),
+    absenceRow('holiday-only', { leave_type: 'holiday_saturday' }),
     absenceRow('no-days', { start_date: '2026-12-26', end_date: '2026-12-27' }),
   ]);
   const result = await f.service.getWrapped('month');
   assert.deepEqual(result.absences.map(row => ({ id: row.user_id, days: row.value, count: row.count })), [
-    { id: 'anna', days: 4, count: 1 }, { id: 'jan', days: 4, count: 1 },
+    { id: 'anna', days: 6, count: 2 }, { id: 'jan', days: 4, count: 1 }, { id: 'ola', days: 3, count: 1 },
   ]);
-  assert.equal(result.totals.absence_days, 8);
+  assert.equal(result.totals.absence_days, 13);
   assert.equal(result.totals.work_hours, 100);
   assert.equal(result.totals.overtime_hours, 2.5);
   const query = f.calls.find(call => call.sql.includes('FROM leave_requests lr'))!;
-  assert.match(query.sql, /lr\.status = 'approved'/);
-  assert.doesNotMatch(query.sql, /pending|LIMIT|SUM\(lr\.total_days\)/);
+  assert.match(query.sql, /lr\.status IN \('approved', 'pending'\)/);
+  assert.match(query.sql, /lr\.leave_type <> 'holiday_saturday'/);
+  assert.doesNotMatch(query.sql, /LIMIT|SUM\(lr\.total_days\)/);
   assert.match(query.sql, /lr\.end_date >= \$1::date/);
   assert.match(query.sql, /lr\.start_date < \$2::date/);
   assert.match(query.sql, /lr\.start_date::text/);
@@ -141,7 +162,9 @@ test('ranking i suma korzystają z tych samych zatwierdzonych, przyciętych wnio
 });
 
 test('suma zespołu obejmuje także osoby spoza TOP 10, bez zliczania zera dni', async t => {
-  const f = fixture(t, Array.from({ length: 12 }, (_, i) => absenceRow(`user-${String(i).padStart(2, '0')}`)));
+  const f = fixture(t, Array.from({ length: 12 }, (_, i) => absenceRow(`user-${String(i).padStart(2, '0')}`, {
+    status: i % 2 === 0 ? 'approved' : 'pending',
+  })));
   const result = await f.service.getWrapped('year');
   assert.equal(result.absences.length, 10);
   assert.equal(result.totals.absence_days, 24);

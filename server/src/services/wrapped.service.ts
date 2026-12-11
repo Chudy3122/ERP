@@ -105,7 +105,7 @@ export class WrappedService {
       params
     );
 
-    // Odczytujemy tylko zatwierdzone wnioski nachodzące na zakres; daty bez konwersji strefy.
+    // Odczytujemy zatwierdzone i oczekujące wnioski nachodzące na zakres; daty bez konwersji strefy.
     const absenceRows = await AppDataSource.query(
       `SELECT lr.user_id, u.first_name, u.last_name, u.department, u.avatar_url,
               lr.start_date::text AS start_date, lr.end_date::text AS end_date,
@@ -113,7 +113,8 @@ export class WrappedService {
          FROM leave_requests lr
          JOIN users u ON u.id = lr.user_id
         WHERE ${INCLUDED_USER}
-          AND lr.status = 'approved'
+          AND lr.status IN ('approved', 'pending')
+          AND lr.leave_type <> 'holiday_saturday'
           AND lr.end_date >= $1::date
           AND lr.start_date < $2::date`,
       [from, to]
