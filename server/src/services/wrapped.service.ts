@@ -76,7 +76,9 @@ function mapRows(rows: any[]): WrappedRankingEntry[] {
   }));
 }
 
-type WrappedAbsenceRow = WrappedLeaveRequest & Omit<WrappedRankingEntry, 'value' | 'count'>;
+type WrappedAbsenceRow = WrappedLeaveRequest & Omit<WrappedRankingEntry, 'value' | 'count'> & {
+  reason: string | null;
+};
 
 export class WrappedService {
   constructor(private readonly clock: () => Date = () => new Date()) {}
@@ -109,7 +111,7 @@ export class WrappedService {
     const absenceRows = await AppDataSource.query(
       `SELECT lr.user_id, u.first_name, u.last_name, u.department, u.avatar_url,
               lr.start_date::text AS start_date, lr.end_date::text AS end_date,
-              lr.total_days, lr.status, lr.leave_type, lr.hours
+              lr.total_days, lr.status, lr.leave_type, lr.hours, lr.reason
          FROM leave_requests lr
          JOIN users u ON u.id = lr.user_id
         WHERE ${INCLUDED_USER}
@@ -122,6 +124,10 @@ export class WrappedService {
     const absenceByUser = new Map<string, WrappedRankingEntry>();
     let absenceDays = 0;
     for (const row of absenceRows) {
+      // Wskazane późniejsze przyjście z CTB nie jest całodniową nieobecnością we Wrapped.
+      if (row.leave_type === 'other' && norm(row.first_name) === 'andrzej' && norm(row.last_name) === 'kuśnierz'
+        && norm(row.reason).replace(/\s+/g, ' ')
+          === 'urlop nieoficjalny, do wykorzystania z ctb (3h) - późniejsze przyjście do pracy.') continue;
       const days = getWrappedLeaveDays(row, range);
       if (days <= 0) continue;
       const entry = absenceByUser.get(row.user_id) || {

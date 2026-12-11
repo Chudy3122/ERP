@@ -109,9 +109,10 @@ test('wyliczenie nie modyfikuje zapisanych dat, statusów ani wymiaru wniosków'
 
 type AbsenceRow = WrappedLeaveRequest & {
   user_id: string; first_name: string; last_name: string; department: string | null; avatar_url: string | null;
+  reason: string | null;
 };
 const absenceRow = (id: string, patch: Partial<AbsenceRow> = {}): AbsenceRow => ({
-  ...leave(), user_id: id, first_name: 'Jan', last_name: id, department: null, avatar_url: null, ...patch,
+  ...leave(), user_id: id, first_name: 'Jan', last_name: id, department: null, avatar_url: null, reason: null, ...patch,
 });
 
 function fixture(t: TestContext, rows: AbsenceRow[]) {
@@ -159,6 +160,42 @@ test('ranking i suma korzystają z tych samych zatwierdzonych i oczekujących, p
   assert.match(query.sql, /u\.is_active = true/);
   assert.match(query.sql, /NOT \(LOWER\(TRIM\(u\.first_name\)\) = 'marcin'/);
   assert.deepEqual(query.params, [december.from, december.to]);
+});
+
+const ctbReason = 'Urlop nieoficjalny, do wykorzystania z CTB (3h) - późniejsze przyjście do pracy.';
+
+test('wskazane późniejsze przyjście Andrzeja nie zwiększa dni ani liczby wniosków w żadnym zakresie', async t => {
+  const f = fixture(t, [
+    absenceRow('andrzej', { first_name: 'Andrzej', last_name: 'Kuśnierz', leave_type: 'other', reason: ctbReason }),
+    absenceRow('andrzej', { first_name: ' ANDRZEJ ', last_name: ' KUŚNIERZ ', leave_type: 'other',
+      reason: `  ${ctbReason.toUpperCase().replace(' - ', '\n-  ')}  `, status: 'pending' }),
+  ]);
+  for (const period of ['month', 'year', 'all'] as const) {
+    const result = await f.service.getWrapped(period);
+    assert.deepEqual(result.absences, []);
+    assert.equal(result.totals.absence_days, 0);
+    assert.equal(result.totals.work_hours, 100);
+    assert.equal(result.totals.overtime_hours, 2.5);
+  }
+  const query = f.calls.find(call => call.sql.includes('FROM leave_requests lr'))!;
+  assert.match(query.sql, /lr\.reason/);
+});
+
+test('wyjątek CTB nie pomija innych osób, typów i opisów ani pozostałych wniosków Andrzeja', async t => {
+  const f = fixture(t, [
+    absenceRow('andrzej', { first_name: 'Andrzej', last_name: 'Kuśnierz', leave_type: 'other', reason: ctbReason }),
+    absenceRow('andrzej', { first_name: 'Andrzej', last_name: 'Kuśnierz', leave_type: 'other', reason: 'Inna nieobecność' }),
+    absenceRow('andrzej', { first_name: 'Andrzej', last_name: 'Kuśnierz', leave_type: 'vacation', reason: ctbReason }),
+    absenceRow('andrzej', { first_name: 'Andrzej', last_name: 'Kuśnierz', leave_type: 'other', reason: null }),
+    absenceRow('adam', { first_name: 'Adam', last_name: 'Kuśnierz', leave_type: 'other', reason: ctbReason }),
+    absenceRow('kowalski', { first_name: 'Andrzej', last_name: 'Kowalski', leave_type: 'other', reason: ctbReason }),
+  ]);
+  const result = await f.service.getWrapped('year');
+  assert.deepEqual(result.absences.map(row => ({ id: row.user_id, days: row.value, count: row.count })), [
+    { id: 'andrzej', days: 6, count: 3 }, { id: 'kowalski', days: 2, count: 1 }, { id: 'adam', days: 2, count: 1 },
+  ]);
+  assert.equal(result.totals.absence_days, 10);
+  assert(result.absences.every(row => !('reason' in row)));
 });
 
 test('suma zespołu obejmuje także osoby spoza TOP 10, bez zliczania zera dni', async t => {
