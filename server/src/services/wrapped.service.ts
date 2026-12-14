@@ -96,7 +96,7 @@ const TE_WHERE = `${INCLUDED_USER}
           AND ${TE_LOCAL} < $2::timestamp`;
 
 // Żelazna obecność: a day counts only if at least this many minutes were worked that day.
-const MIN_ATTENDANCE_MINUTES = 60;
+const MIN_ATTENDANCE_MINUTES = 180;
 
 const USER_COLS ='u.first_name, u.last_name, u.department, u.avatar_url';
 
@@ -143,7 +143,7 @@ export class WrappedService {
       [...params, minDays]
     );
 
-    // Żelazna obecność: days at work, counting only days with at least an hour worked in total.
+    // Żelazna obecność: days at work, counting only days with at least 3 hours worked in total.
     const attendance = AppDataSource.query(
       `WITH per_day AS (
          SELECT te.user_id, DATE(${TE_LOCAL}) AS day, SUM(COALESCE(te.duration_minutes, 0)) AS minutes
