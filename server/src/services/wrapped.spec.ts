@@ -117,7 +117,8 @@ const rankingRow = (id: string, value: number, count: number): RankingRow => ({
 });
 
 interface FixtureRows {
-  work?: RankingRow[]; early?: RankingRow[]; attendance?: RankingRow[]; overtime?: RankingRow[]; chat?: RankingRow[];
+  work?: RankingRow[]; early?: RankingRow[]; attendance?: RankingRow[]; overtime?: RankingRow[];
+  projects?: RankingRow[]; chat?: RankingRow[];
 }
 
 function fixture(t: TestContext, rows: FixtureRows = {}) {
@@ -126,6 +127,7 @@ function fixture(t: TestContext, rows: FixtureRows = {}) {
     calls.push({ sql, params });
     if (sql.includes('AS work_hours')) return [{ work_hours: '100', overtime_hours: '2.5', messages: '321' }];
     if (sql.includes('WITH first_in')) return rows.early ?? [];
+    if (sql.includes('WITH involvement')) return rows.projects ?? [];
     if (sql.includes('FROM messages m')) return rows.chat ?? [];
     if (sql.includes('FROM work_logs wl')) return rows.overtime ?? [];
     if (sql.includes('ORDER BY value DESC, count DESC')) return rows.attendance ?? [];
@@ -137,12 +139,13 @@ function fixture(t: TestContext, rows: FixtureRows = {}) {
   return { calls, service: new WrappedService(() => new Date('2026-12-10T10:00:00Z')) };
 }
 
-test('wynik zawiera pięć kategorii i sumy zespołu, bez nieobecności', async t => {
+test('wynik zawiera sześć kategorii i sumy zespołu, bez nieobecności', async t => {
   const f = fixture(t, {
     work: [rankingRow('anna', 160.5, 20)],
     early: [rankingRow('jan', 7.25, 12)],
     attendance: [rankingRow('ola', 21, 168)],
     overtime: [rankingRow('piotr', 12, 4)],
+    projects: [rankingRow('kasia', 7, 2)],
     chat: [rankingRow('ewa', 540, 19)],
   });
   const result = await f.service.getWrapped('year');
@@ -151,6 +154,7 @@ test('wynik zawiera pięć kategorii i sumy zespołu, bez nieobecności', async 
   assert.deepEqual(pick(result.early_bird), [{ id: 'jan', value: 7.25, count: 12 }]);
   assert.deepEqual(pick(result.attendance), [{ id: 'ola', value: 21, count: 168 }]);
   assert.deepEqual(pick(result.overtime), [{ id: 'piotr', value: 12, count: 4 }]);
+  assert.deepEqual(pick(result.projects), [{ id: 'kasia', value: 7, count: 2 }]);
   assert.deepEqual(pick(result.chat), [{ id: 'ewa', value: 540, count: 19 }]);
   assert.deepEqual(result.totals, { work_hours: 100, overtime_hours: 2.5, messages: 321 });
   assert(!('absences' in result));
@@ -179,6 +183,19 @@ test('żelazna obecność liczy tylko dni, w których przepracowano łącznie co
   assert.equal(query.params[3], 180);
 });
 
+test('projekty: udział jako członek lub kierownik, bez obserwatorów i anulowanych; założone w okresie jako dopisek', async t => {
+  const f = fixture(t);
+  await f.service.getWrapped('year');
+  const query = f.calls.find(call => call.sql.includes('WITH involvement'))!;
+  assert.match(query.sql, /pm\.role <> 'observer'/);
+  assert.match(query.sql, /p\.status <> 'cancelled'/);
+  assert.match(query.sql, /pm\.left_at IS NULL OR pm\.left_at >= \$1::timestamp/);
+  assert.match(query.sql, /p\.manager_id AS user_id/);
+  assert.match(query.sql, /COUNT\(DISTINCT i\.project_id\) AS value/);
+  assert.match(query.sql, /pc\.created_by = i\.user_id/);
+  assert.deepEqual(query.params, [yearRange.from, yearRange.to, 10]);
+});
+
 test('czas z ewidencji i czatu liczony jest w strefie warszawskiej, czat bez wiadomości systemowych i usuniętych', async t => {
   const f = fixture(t);
   await f.service.getWrapped('month');
@@ -198,7 +215,7 @@ test('każde zapytanie wyklucza nieaktywnych i Marcina Rokoszewskiego, a zakres 
     assert.equal(result.from, period === 'month' ? december.from : yearRange.from);
     assert.equal(result.to, yearRange.to);
   }
-  assert.equal(f.calls.length, 18);
+  assert.equal(f.calls.length, 21);
   for (const call of f.calls) {
     assert.match(call.sql, /^(SELECT|WITH)\b/);
     assert.match(call.sql, /u\.is_active = true/);

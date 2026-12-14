@@ -5,6 +5,7 @@ import {
   Sunrise,
   CalendarCheck,
   MessageCircle,
+  FolderKanban,
   TrendingUp,
   X,
   Maximize2,
@@ -36,7 +37,7 @@ export function canSeeWrapped(
   return WRAPPED_EXTRA_VIEWERS.some(([f, l]) => f === first && l === last);
 }
 
-type CategoryKey = 'work' | 'early_bird' | 'attendance' | 'overtime' | 'chat';
+type CategoryKey = 'work' | 'early_bird' | 'attendance' | 'overtime' | 'projects' | 'chat';
 
 interface CategoryConfig {
   key: CategoryKey;
@@ -134,6 +135,24 @@ const CATEGORIES: CategoryConfig[] = [
     format: (e) => formatHours(e.value),
     countFormat: (v) => formatHours(v),
     detail: (e) => `${e.count} ${plural(e.count, 'wpis', 'wpisy', 'wpisów')} nadgodzin`,
+  },
+  {
+    key: 'projects',
+    label: 'Człowiek wielu projektów',
+    title: 'Człowiek wielu projektów 📁',
+    icon: <FolderKanban className="h-3.5 w-3.5" />,
+    accent: 'text-indigo-600 dark:text-indigo-400',
+    bar: 'bg-indigo-500',
+    slideBg: 'from-slate-700 via-indigo-700 to-cyan-600',
+    format: (e) => `${e.value} ${plural(e.value, 'projekt', 'projekty', 'projektów')}`,
+    countFormat: (v) => {
+      const n = Math.round(v);
+      return `${n} ${plural(n, 'projekt', 'projekty', 'projektów')}`;
+    },
+    detail: (e) =>
+      e.count > 0
+        ? `w tym ${e.count} ${plural(e.count, 'założony', 'założone', 'założonych')} w tym okresie`
+        : 'udział jako członek lub kierownik',
   },
   {
     key: 'chat',
@@ -704,7 +723,7 @@ const ErpWrappedWidget = () => {
                   className="flex items-center gap-2 rounded-lg bg-white/70 px-2.5 py-1 text-xs dark:bg-gray-900/30"
                   title={winner ? `${winner.first_name} ${winner.last_name} · ${cat.detail(winner)}` : undefined}
                 >
-                  <span className={`flex w-40 flex-shrink-0 items-center gap-1.5 font-semibold ${cat.accent}`}>
+                  <span className={`flex w-48 flex-shrink-0 items-center gap-1.5 font-semibold ${cat.accent}`}>
                     {cat.icon}
                     <span className="truncate">{cat.label}</span>
                   </span>

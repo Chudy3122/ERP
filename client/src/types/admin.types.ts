@@ -122,6 +122,7 @@ export interface WrappedData {
   early_bird: WrappedRankingEntry[];
   attendance: WrappedRankingEntry[];
   overtime: WrappedRankingEntry[];
+  projects: WrappedRankingEntry[];
   chat: WrappedRankingEntry[];
   totals: { work_hours: number; overtime_hours: number; messages: number };
 }

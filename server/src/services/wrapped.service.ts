@@ -5,7 +5,7 @@ import type { WrappedPeriod } from '../utils/wrapped';
 
 export type { WrappedPeriod } from '../utils/wrapped';
 
-export type WrappedCategory = 'work' | 'early_bird' | 'attendance' | 'overtime' | 'chat';
+export type WrappedCategory = 'work' | 'early_bird' | 'attendance' | 'overtime' | 'projects' | 'chat';
 
 export interface WrappedRankingEntry {
   user_id: string;
@@ -13,9 +13,9 @@ export interface WrappedRankingEntry {
   last_name: string;
   department: string | null;
   avatar_url: string | null;
-  // work/overtime: hours · early_bird: average start hour (7.25 = 7:15) · attendance: days · chat: messages
+  // work/overtime: hours · early_bird: average start hour (7.25 = 7:15) · attendance: days · projects: projects · chat: messages
   value: number;
-  // work/early_bird: days at work · attendance: hours worked · overtime: entries · chat: active days
+  // work/early_bird: days at work · attendance: hours worked · overtime: entries · projects: founded · chat: active days
   count: number;
 }
 
@@ -27,6 +27,7 @@ export interface WrappedResult {
   early_bird: WrappedRankingEntry[];
   attendance: WrappedRankingEntry[];
   overtime: WrappedRankingEntry[];
+  projects: WrappedRankingEntry[];
   chat: WrappedRankingEntry[];
   totals: { work_hours: number; overtime_hours: number; messages: number };
 }
@@ -179,6 +180,36 @@ export class WrappedService {
       params
     );
 
+    // Człowiek wielu projektów: projects the person took part in during the period (member or manager;
+    // observers and cancelled projects don't count). `count` = projects they founded in the period.
+    const projects = AppDataSource.query(
+      `WITH involvement AS (
+         SELECT pm.user_id, pm.project_id
+           FROM project_members pm JOIN projects p ON p.id = pm.project_id
+          WHERE pm.role <> 'observer'
+            AND p.status <> 'cancelled'
+            AND pm.joined_at < $2::timestamp
+            AND (pm.left_at IS NULL OR pm.left_at >= $1::timestamp)
+         UNION
+         SELECT p.manager_id AS user_id, p.id AS project_id
+           FROM projects p
+          WHERE p.manager_id IS NOT NULL
+            AND p.status <> 'cancelled'
+            AND p.created_at < $2::timestamp
+       )
+       SELECT i.user_id, ${USER_COLS},
+              COUNT(DISTINCT i.project_id) AS value,
+              (SELECT COUNT(*) FROM projects pc
+                WHERE pc.created_by = i.user_id AND pc.status <> 'cancelled'
+                  AND pc.created_at >= $1::timestamp AND pc.created_at < $2::timestamp) AS count
+         FROM involvement i JOIN users u ON u.id = i.user_id
+        WHERE ${INCLUDED_USER}
+        GROUP BY i.user_id, ${USER_COLS}
+        ORDER BY value DESC, count DESC
+        LIMIT $3::int`,
+      params
+    );
+
     // Dusza zespołu: chat messages sent (no system or deleted messages).
     const chat = AppDataSource.query(
       `SELECT m.sender_id AS user_id, ${USER_COLS},
@@ -212,11 +243,12 @@ export class WrappedService {
       [from, to]
     );
 
-    const [workRows, earlyRows, attendanceRows, overtimeRows, chatRows, [totalsRow]] = await Promise.all([
+    const [workRows, earlyRows, attendanceRows, overtimeRows, projectRows, chatRows, [totalsRow]] = await Promise.all([
       work,
       earlyBird,
       attendance,
       overtime,
+      projects,
       chat,
       totals,
     ]);
@@ -229,6 +261,7 @@ export class WrappedService {
       early_bird: mapRows(earlyRows),
       attendance: mapRows(attendanceRows),
       overtime: mapRows(overtimeRows),
+      projects: mapRows(projectRows),
       chat: mapRows(chatRows),
       totals: {
         work_hours: Math.round(Number(totalsRow?.work_hours || 0) * 10) / 10,
