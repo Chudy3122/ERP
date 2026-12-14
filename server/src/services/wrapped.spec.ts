@@ -170,6 +170,15 @@ test('ranny ptaszek: najwcześniejszy średni start, bez wpisów ręcznych i z m
   }
 });
 
+test('żelazna obecność liczy tylko dni, w których przepracowano łącznie ponad 30 minut', async t => {
+  const f = fixture(t);
+  await f.service.getWrapped('year');
+  const query = f.calls.find(call => call.sql.includes('WITH per_day'))!;
+  assert.match(query.sql, /SUM\(COALESCE\(te\.duration_minutes, 0\)\) AS minutes/);
+  assert.match(query.sql, /COUNT\(\*\) FILTER \(WHERE d\.minutes > \$4::int\) AS value/);
+  assert.equal(query.params[3], 30);
+});
+
 test('czas z ewidencji i czatu liczony jest w strefie warszawskiej, czat bez wiadomości systemowych i usuniętych', async t => {
   const f = fixture(t);
   await f.service.getWrapped('month');
