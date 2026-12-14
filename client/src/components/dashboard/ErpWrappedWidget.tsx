@@ -149,10 +149,7 @@ const CATEGORIES: CategoryConfig[] = [
       const n = Math.round(v);
       return `${n} ${plural(n, 'projekt', 'projekty', 'projektów')}`;
     },
-    detail: (e) =>
-      e.count > 0
-        ? `w tym ${e.count} ${plural(e.count, 'założony', 'założone', 'założonych')} w tym okresie`
-        : 'udział jako członek lub kierownik',
+    detail: () => 'aktualne przypisania do zespołów projektów',
   },
   {
     key: 'chat',
@@ -252,7 +249,7 @@ const WrappedModal = ({
             <Sparkles className="h-6 w-6" />
             <div>
               <h2 className="text-lg font-bold leading-tight">ERP Wrapped · {periodTitle(period)}</h2>
-              <p className="text-xs text-white/80">Rankingi zespołu: praca, nieobecności i nadgodziny</p>
+              <p className="text-xs text-white/80">Rankingi zespołu: czas pracy, poranne starty, obecność, nadgodziny, projekty i czat</p>
             </div>
           </div>
           <div className="flex items-center gap-3">

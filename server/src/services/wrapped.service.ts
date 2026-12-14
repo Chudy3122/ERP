@@ -15,7 +15,7 @@ export interface WrappedRankingEntry {
   avatar_url: string | null;
   // work/overtime: hours · early_bird: average start hour (7.25 = 7:15) · attendance: days · projects: projects · chat: messages
   value: number;
-  // work/early_bird: days at work · attendance: hours worked · overtime: entries · projects: founded · chat: active days
+  // work/early_bird: days at work · attendance: hours worked · overtime: entries · projects: unused (0) · chat: active days
   count: number;
 }
 
@@ -183,34 +183,23 @@ export class WrappedService {
       params
     );
 
-    // Człowiek wielu projektów: projects the person took part in during the period (member or manager;
-    // observers and cancelled projects don't count). `count` = projects they founded in the period.
+    // Człowiek wielu projektów: tylko obecne członkostwa, bez obserwatorów i anulowanych projektów.
     const projects = AppDataSource.query(
-      `WITH involvement AS (
-         SELECT pm.user_id, pm.project_id
-           FROM project_members pm JOIN projects p ON p.id = pm.project_id
-          WHERE pm.role <> 'observer'
-            AND p.status <> 'cancelled'
-            AND pm.joined_at < $2::timestamp
-            AND (pm.left_at IS NULL OR pm.left_at >= $1::timestamp)
-         UNION
-         SELECT p.manager_id AS user_id, p.id AS project_id
-           FROM projects p
-          WHERE p.manager_id IS NOT NULL
-            AND p.status <> 'cancelled'
-            AND p.created_at < $2::timestamp
-       )
-       SELECT i.user_id, ${USER_COLS},
-              COUNT(DISTINCT i.project_id) AS value,
-              (SELECT COUNT(*) FROM projects pc
-                WHERE pc.created_by = i.user_id AND pc.status <> 'cancelled'
-                  AND pc.created_at >= $1::timestamp AND pc.created_at < $2::timestamp) AS count
-         FROM involvement i JOIN users u ON u.id = i.user_id
+      `SELECT pm.user_id, ${USER_COLS},
+              COUNT(DISTINCT pm.project_id) AS value,
+              0 AS count
+         FROM project_members pm
+         JOIN projects p ON p.id = pm.project_id
+         JOIN users u ON u.id = pm.user_id
         WHERE ${INCLUDED_USER}
-        GROUP BY i.user_id, ${USER_COLS}
-        ORDER BY value DESC, count DESC
-        LIMIT $3::int`,
-      params
+          AND pm.role <> 'observer'
+          AND p.status <> 'cancelled'
+          AND pm.left_at IS NULL
+          AND pm.joined_at < $1::timestamp
+        GROUP BY pm.user_id, ${USER_COLS}
+        ORDER BY value DESC, u.last_name ASC, u.first_name ASC, pm.user_id ASC
+        LIMIT $2::int`,
+      [to, RANKING_LIMIT]
     );
 
     // Dusza zespołu: chat messages sent (no system or deleted messages).
