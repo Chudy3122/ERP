@@ -208,7 +208,7 @@ test('czas z ewidencji i czatu liczony jest w strefie warszawskiej, czat bez wia
   assert.match(chat.sql, /AT TIME ZONE 'Europe\/Warsaw'/);
 });
 
-test('każde zapytanie wyklucza nieaktywnych i Marcina Rokoszewskiego, a zakres SQL pozostaje w 2026', async t => {
+test('każde zapytanie wyklucza nieaktywnych, Marcina Rokoszewskiego i konto testowe, a zakres SQL pozostaje w 2026', async t => {
   const f = fixture(t);
   for (const period of ['month', 'year', 'all'] as WrappedPeriod[]) {
     const result = await f.service.getWrapped(period);
@@ -220,6 +220,7 @@ test('każde zapytanie wyklucza nieaktywnych i Marcina Rokoszewskiego, a zakres 
     assert.match(call.sql, /^(SELECT|WITH)\b/);
     assert.match(call.sql, /u\.is_active = true/);
     assert.match(call.sql, /NOT \(LOWER\(TRIM\(u\.first_name\)\) = 'marcin'/);
+    assert.match(call.sql, /NOT \(LOWER\(TRIM\(u\.first_name\)\) = 'test' AND LOWER\(TRIM\(u\.last_name\)\) = 'user'\)/);
     assert(['2026-01-01', '2026-12-01'].includes(String(call.params[0])));
     assert.equal(call.params[1], '2027-01-01');
   }

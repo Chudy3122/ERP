@@ -54,7 +54,10 @@ export async function canViewWrapped(userId: string, role: string): Promise<bool
 }
 
 // People left out of the rankings and team totals (matched by name, case-insensitive).
-const EXCLUDED_USERS: Array<[string, string]> = [['marcin', 'rokoszewski']];
+const EXCLUDED_USERS: Array<[string, string]> = [
+  ['marcin', 'rokoszewski'],
+  ['test', 'user'], // test account
+];
 
 // SQL condition on the joined `users u`: active and not excluded. Values are constants, not user input.
 const INCLUDED_USER = [
