@@ -95,8 +95,8 @@ const TE_WHERE = `${INCLUDED_USER}
           AND ${TE_LOCAL} >= $1::timestamp
           AND ${TE_LOCAL} < $2::timestamp`;
 
-// Żelazna obecność: a day counts only if more than this many minutes were worked that day.
-const MIN_ATTENDANCE_MINUTES = 30;
+// Żelazna obecność: a day counts only if at least this many minutes were worked that day.
+const MIN_ATTENDANCE_MINUTES = 60;
 
 const USER_COLS ='u.first_name, u.last_name, u.department, u.avatar_url';
 
@@ -143,7 +143,7 @@ export class WrappedService {
       [...params, minDays]
     );
 
-    // Żelazna obecność: days at work, counting only days with more than 30 minutes worked in total.
+    // Żelazna obecność: days at work, counting only days with at least an hour worked in total.
     const attendance = AppDataSource.query(
       `WITH per_day AS (
          SELECT te.user_id, DATE(${TE_LOCAL}) AS day, SUM(COALESCE(te.duration_minutes, 0)) AS minutes
@@ -152,11 +152,11 @@ export class WrappedService {
           GROUP BY te.user_id, DATE(${TE_LOCAL})
        )
        SELECT d.user_id, ${USER_COLS},
-              COUNT(*) FILTER (WHERE d.minutes > $4::int) AS value,
-              ROUND(SUM(d.minutes) FILTER (WHERE d.minutes > $4::int) / 60.0) AS count
+              COUNT(*) FILTER (WHERE d.minutes >= $4::int) AS value,
+              ROUND(SUM(d.minutes) FILTER (WHERE d.minutes >= $4::int) / 60.0) AS count
          FROM per_day d JOIN users u ON u.id = d.user_id
         GROUP BY d.user_id, ${USER_COLS}
-       HAVING COUNT(*) FILTER (WHERE d.minutes > $4::int) > 0
+       HAVING COUNT(*) FILTER (WHERE d.minutes >= $4::int) > 0
         ORDER BY value DESC, count DESC
         LIMIT $3::int`,
       [...params, MIN_ATTENDANCE_MINUTES]
