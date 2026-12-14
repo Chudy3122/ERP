@@ -1,9 +1,11 @@
 import { AppDataSource } from '../config/database';
 import { User } from '../models/User.model';
-import { getWrappedLeaveDays, getWrappedRange } from '../utils/wrapped';
-import type { WrappedLeaveRequest, WrappedPeriod } from '../utils/wrapped';
+import { getWrappedRange } from '../utils/wrapped';
+import type { WrappedPeriod } from '../utils/wrapped';
 
 export type { WrappedPeriod } from '../utils/wrapped';
+
+export type WrappedCategory = 'work' | 'early_bird' | 'attendance' | 'overtime' | 'chat';
 
 export interface WrappedRankingEntry {
   user_id: string;
@@ -11,8 +13,10 @@ export interface WrappedRankingEntry {
   last_name: string;
   department: string | null;
   avatar_url: string | null;
-  value: number; // hours (work, overtime) or days (absences)
-  count: number; // distinct work days / number of leave requests / number of overtime entries
+  // work/overtime: hours · early_bird: average start hour (7.25 = 7:15) · attendance: days · chat: messages
+  value: number;
+  // work/early_bird: days at work · attendance: hours worked · overtime: entries · chat: active days
+  count: number;
 }
 
 export interface WrappedResult {
@@ -20,9 +24,11 @@ export interface WrappedResult {
   from: string;
   to: string;
   work: WrappedRankingEntry[];
-  absences: WrappedRankingEntry[];
+  early_bird: WrappedRankingEntry[];
+  attendance: WrappedRankingEntry[];
   overtime: WrappedRankingEntry[];
-  totals: { work_hours: number; absence_days: number; overtime_hours: number };
+  chat: WrappedRankingEntry[];
+  totals: { work_hours: number; overtime_hours: number; messages: number };
 }
 
 const RANKING_LIMIT = 10;
@@ -76,115 +82,149 @@ function mapRows(rows: any[]): WrappedRankingEntry[] {
   }));
 }
 
-type WrappedAbsenceRow = WrappedLeaveRequest & Omit<WrappedRankingEntry, 'value' | 'count'> & {
-  reason: string | null;
-};
+
+// time_entries / messages store UTC wall-clock time in `timestamp` columns (the server runs in UTC).
+const localTime = (col: string) => `((${col} AT TIME ZONE 'UTC') AT TIME ZONE 'Europe/Warsaw')`;
+const TE_LOCAL = localTime('te.clock_in');
+const MSG_LOCAL = localTime('m.created_at');
+
+// Finished, non-rejected time entries of included users inside [$1, $2).
+const TE_WHERE = `${INCLUDED_USER}
+          AND te.clock_out IS NOT NULL
+          AND te.status <> 'rejected'
+          AND ${TE_LOCAL} >= $1::timestamp
+          AND ${TE_LOCAL} < $2::timestamp`;
+
+const USER_COLS = 'u.first_name, u.last_name, u.department, u.avatar_url';
 
 export class WrappedService {
   constructor(private readonly clock: () => Date = () => new Date()) {}
 
   async getWrapped(period: WrappedPeriod): Promise<WrappedResult> {
-    const range = getWrappedRange(period, this.clock());
-    const { from, to } = range;
+    // Always inside 2026 (see utils/wrapped.ts); the month follows Warsaw time.
+    const { from, to } = getWrappedRange(period, this.clock());
     const params = [from, to, RANKING_LIMIT];
+    // Early bird needs enough days to be fair: a single 6:00 start shouldn't win the year.
+    const minDays = period === 'month' ? 5 : 10;
 
-    // Hours actually clocked in the time-tracking module (finished segments only).
-    const workRows = await AppDataSource.query(
-      `SELECT te.user_id, u.first_name, u.last_name, u.department, u.avatar_url,
+    // Najbardziej pracowity: hours clocked in time tracking.
+    const work = AppDataSource.query(
+      `SELECT te.user_id, ${USER_COLS},
               SUM(COALESCE(te.duration_minutes, 0)) / 60.0 AS value,
-              COUNT(DISTINCT DATE(te.clock_in)) AS count
-         FROM time_entries te
-         JOIN users u ON u.id = te.user_id
-        WHERE ${INCLUDED_USER}
-          AND te.clock_out IS NOT NULL
-          AND te.status <> 'rejected'
-          AND te.clock_in >= $1::timestamp
-          AND te.clock_in < $2::timestamp
-        GROUP BY te.user_id, u.first_name, u.last_name, u.department, u.avatar_url
+              COUNT(DISTINCT DATE(${TE_LOCAL})) AS count
+         FROM time_entries te JOIN users u ON u.id = te.user_id
+        WHERE ${TE_WHERE}
+        GROUP BY te.user_id, ${USER_COLS}
        HAVING SUM(COALESCE(te.duration_minutes, 0)) > 0
         ORDER BY value DESC
         LIMIT $3::int`,
       params
     );
 
-    // Odczytujemy zatwierdzone i oczekujące wnioski nachodzące na zakres; daty bez konwersji strefy.
-    const absenceRows = await AppDataSource.query(
-      `SELECT lr.user_id, u.first_name, u.last_name, u.department, u.avatar_url,
-              lr.start_date::text AS start_date, lr.end_date::text AS end_date,
-              lr.total_days, lr.status, lr.leave_type, lr.hours, lr.reason
-         FROM leave_requests lr
-         JOIN users u ON u.id = lr.user_id
-        WHERE ${INCLUDED_USER}
-          AND lr.status IN ('approved', 'pending')
-          AND lr.leave_type <> 'holiday_saturday'
-          AND lr.end_date >= $1::date
-          AND lr.start_date < $2::date`,
-      [from, to]
-    ) as WrappedAbsenceRow[];
-    const absenceByUser = new Map<string, WrappedRankingEntry>();
-    let absenceDays = 0;
-    for (const row of absenceRows) {
-      // Wskazane późniejsze przyjście z CTB nie jest całodniową nieobecnością we Wrapped.
-      if (row.leave_type === 'other' && norm(row.first_name) === 'andrzej' && norm(row.last_name) === 'kuśnierz'
-        && norm(row.reason).replace(/\s+/g, ' ')
-          === 'urlop nieoficjalny, do wykorzystania z ctb (3h) - późniejsze przyjście do pracy.') continue;
-      const days = getWrappedLeaveDays(row, range);
-      if (days <= 0) continue;
-      const entry = absenceByUser.get(row.user_id) || {
-        user_id: row.user_id, first_name: row.first_name, last_name: row.last_name,
-        department: row.department, avatar_url: row.avatar_url, value: 0, count: 0,
-      };
-      entry.value += days;
-      entry.count++;
-      absenceByUser.set(row.user_id, entry);
-      absenceDays += days;
-    }
-    const absenceRanking = [...absenceByUser.values()].sort((a, b) => b.value - a.value
-      || a.last_name.localeCompare(b.last_name, 'pl') || a.first_name.localeCompare(b.first_name, 'pl')
-      || a.user_id.localeCompare(b.user_id));
+    // Ranny ptaszek: earliest average first clock-in of the day (manual entries don't count).
+    const earlyBird = AppDataSource.query(
+      `WITH first_in AS (
+         SELECT te.user_id, DATE(${TE_LOCAL}) AS day, MIN(${TE_LOCAL}::time) AS start_time
+           FROM time_entries te JOIN users u ON u.id = te.user_id
+          WHERE ${TE_WHERE} AND te.is_manual = false
+          GROUP BY te.user_id, DATE(${TE_LOCAL})
+       )
+       SELECT f.user_id, ${USER_COLS},
+              AVG(EXTRACT(EPOCH FROM f.start_time)) / 3600.0 AS value,
+              COUNT(*) AS count
+         FROM first_in f JOIN users u ON u.id = f.user_id
+        GROUP BY f.user_id, ${USER_COLS}
+       HAVING COUNT(*) >= $4::int
+        ORDER BY value ASC
+        LIMIT $3::int`,
+      [...params, minDays]
+    );
 
-    // Logged overtime (work logs of type 'overtime').
-    const overtimeRows = await AppDataSource.query(
-      `SELECT wl.user_id, u.first_name, u.last_name, u.department, u.avatar_url,
+    // Żelazna obecność: number of days at work.
+    const attendance = AppDataSource.query(
+      `SELECT te.user_id, ${USER_COLS},
+              COUNT(DISTINCT DATE(${TE_LOCAL})) AS value,
+              ROUND(SUM(COALESCE(te.duration_minutes, 0)) / 60.0) AS count
+         FROM time_entries te JOIN users u ON u.id = te.user_id
+        WHERE ${TE_WHERE}
+        GROUP BY te.user_id, ${USER_COLS}
+        ORDER BY value DESC, count DESC
+        LIMIT $3::int`,
+      params
+    );
+
+    // Zawsze o krok dalej: logged overtime.
+    const overtime = AppDataSource.query(
+      `SELECT wl.user_id, ${USER_COLS},
               SUM(wl.hours) AS value,
               COUNT(*) AS count
-         FROM work_logs wl
-         JOIN users u ON u.id = wl.user_id
+         FROM work_logs wl JOIN users u ON u.id = wl.user_id
         WHERE ${INCLUDED_USER}
           AND wl.work_type = 'overtime'
           AND wl.work_date >= $1::date
           AND wl.work_date < $2::date
-        GROUP BY wl.user_id, u.first_name, u.last_name, u.department, u.avatar_url
+        GROUP BY wl.user_id, ${USER_COLS}
        HAVING SUM(wl.hours) > 0
         ORDER BY value DESC
         LIMIT $3::int`,
       params
     );
 
-    const [totals] = await AppDataSource.query(
+    // Dusza zespołu: chat messages sent (no system or deleted messages).
+    const chat = AppDataSource.query(
+      `SELECT m.sender_id AS user_id, ${USER_COLS},
+              COUNT(*) AS value,
+              COUNT(DISTINCT DATE(${MSG_LOCAL})) AS count
+         FROM messages m JOIN users u ON u.id = m.sender_id
+        WHERE ${INCLUDED_USER}
+          AND m.is_deleted = false
+          AND m.message_type <> 'system'
+          AND ${MSG_LOCAL} >= $1::timestamp
+          AND ${MSG_LOCAL} < $2::timestamp
+        GROUP BY m.sender_id, ${USER_COLS}
+        ORDER BY value DESC
+        LIMIT $3::int`,
+      params
+    );
+
+    const totals = AppDataSource.query(
       `SELECT
          (SELECT COALESCE(SUM(te.duration_minutes), 0) / 60.0
             FROM time_entries te JOIN users u ON u.id = te.user_id
-           WHERE ${INCLUDED_USER} AND te.clock_out IS NOT NULL AND te.status <> 'rejected'
-             AND te.clock_in >= $1::timestamp AND te.clock_in < $2::timestamp) AS work_hours,
+           WHERE ${TE_WHERE}) AS work_hours,
          (SELECT COALESCE(SUM(wl.hours), 0)
             FROM work_logs wl JOIN users u ON u.id = wl.user_id
            WHERE ${INCLUDED_USER} AND wl.work_type = 'overtime'
-             AND wl.work_date >= $1::date AND wl.work_date < $2::date) AS overtime_hours`,
+             AND wl.work_date >= $1::date AND wl.work_date < $2::date) AS overtime_hours,
+         (SELECT COUNT(*)
+            FROM messages m JOIN users u ON u.id = m.sender_id
+           WHERE ${INCLUDED_USER} AND m.is_deleted = false AND m.message_type <> 'system'
+             AND ${MSG_LOCAL} >= $1::timestamp AND ${MSG_LOCAL} < $2::timestamp) AS messages`,
       [from, to]
     );
+
+    const [workRows, earlyRows, attendanceRows, overtimeRows, chatRows, [totalsRow]] = await Promise.all([
+      work,
+      earlyBird,
+      attendance,
+      overtime,
+      chat,
+      totals,
+    ]);
 
     return {
       period,
       from,
       to,
       work: mapRows(workRows),
-      absences: mapRows(absenceRanking.slice(0, RANKING_LIMIT)),
+      early_bird: mapRows(earlyRows),
+      attendance: mapRows(attendanceRows),
       overtime: mapRows(overtimeRows),
+      chat: mapRows(chatRows),
       totals: {
-        work_hours: Math.round(Number(totals?.work_hours || 0) * 10) / 10,
-        absence_days: Math.round(absenceDays * 10) / 10,
-        overtime_hours: Math.round(Number(totals?.overtime_hours || 0) * 10) / 10,
+        work_hours: Math.round(Number(totalsRow?.work_hours || 0) * 10) / 10,
+        overtime_hours: Math.round(Number(totalsRow?.overtime_hours || 0) * 10) / 10,
+        messages: Number(totalsRow?.messages || 0),
       },
     };
   }

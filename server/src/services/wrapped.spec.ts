@@ -107,21 +107,29 @@ test('wyliczenie nie modyfikuje zapisanych dat, statusów ani wymiaru wniosków'
   }
 });
 
-type AbsenceRow = WrappedLeaveRequest & {
+type RankingRow = {
   user_id: string; first_name: string; last_name: string; department: string | null; avatar_url: string | null;
-  reason: string | null;
+  value: string | number; count: string | number;
 };
-const absenceRow = (id: string, patch: Partial<AbsenceRow> = {}): AbsenceRow => ({
-  ...leave(), user_id: id, first_name: 'Jan', last_name: id, department: null, avatar_url: null, reason: null, ...patch,
+const rankingRow = (id: string, value: number, count: number): RankingRow => ({
+  user_id: id, first_name: 'Jan', last_name: id, department: null, avatar_url: null,
+  value: String(value), count: String(count),
 });
 
-function fixture(t: TestContext, rows: AbsenceRow[]) {
+interface FixtureRows {
+  work?: RankingRow[]; early?: RankingRow[]; attendance?: RankingRow[]; overtime?: RankingRow[]; chat?: RankingRow[];
+}
+
+function fixture(t: TestContext, rows: FixtureRows = {}) {
   const calls: { sql: string; params: unknown[] }[] = [];
   const query = async (sql: string, params: unknown[] = []) => {
     calls.push({ sql, params });
-    if (sql.includes('FROM leave_requests lr')) return rows;
-    if (sql.includes('AS work_hours')) return [{ work_hours: '100', overtime_hours: '2.5', absence_days: '9999' }];
-    if (sql.includes('FROM time_entries te') || sql.includes('FROM work_logs wl')) return [];
+    if (sql.includes('AS work_hours')) return [{ work_hours: '100', overtime_hours: '2.5', messages: '321' }];
+    if (sql.includes('WITH first_in')) return rows.early ?? [];
+    if (sql.includes('FROM messages m')) return rows.chat ?? [];
+    if (sql.includes('FROM work_logs wl')) return rows.overtime ?? [];
+    if (sql.includes('ORDER BY value DESC, count DESC')) return rows.attendance ?? [];
+    if (sql.includes('FROM time_entries te')) return rows.work ?? [];
     throw new Error('Nieoczekiwane zapytanie testowe');
   };
   // Zastępujemy całą warstwę SQL; testy nie otwierają połączenia z bazą.
@@ -129,96 +137,63 @@ function fixture(t: TestContext, rows: AbsenceRow[]) {
   return { calls, service: new WrappedService(() => new Date('2026-12-10T10:00:00Z')) };
 }
 
-test('ranking i suma korzystają z tych samych zatwierdzonych i oczekujących, przyciętych wniosków', async t => {
-  const f = fixture(t, [
-    absenceRow('anna', { start_date: '2026-11-30', end_date: '2026-12-04', total_days: 5 }),
-    absenceRow('anna', { status: 'pending', total_days: 2 }),
-    absenceRow('anna', { leave_type: 'holiday_saturday' }),
-    absenceRow('anna', { leave_type: 'holiday_saturday', status: 'pending' }),
-    absenceRow('anna', { status: 'cancelled', total_days: 100 }),
-    absenceRow('anna', { status: 'rejected', total_days: 100 }),
-    absenceRow('jan', { start_date: '2026-12-28', end_date: '2027-01-08', total_days: 8 }),
-    absenceRow('jan', { start_date: '2027-01-04', end_date: '2027-01-05' }),
-    absenceRow('ola', { status: 'pending', start_date: '2026-12-09', end_date: '2026-12-11', total_days: 3 }),
-    absenceRow('holiday-only', { leave_type: 'holiday_saturday' }),
-    absenceRow('no-days', { start_date: '2026-12-26', end_date: '2026-12-27' }),
-  ]);
-  const result = await f.service.getWrapped('month');
-  assert.deepEqual(result.absences.map(row => ({ id: row.user_id, days: row.value, count: row.count })), [
-    { id: 'anna', days: 6, count: 2 }, { id: 'jan', days: 4, count: 1 }, { id: 'ola', days: 3, count: 1 },
-  ]);
-  assert.equal(result.totals.absence_days, 13);
-  assert.equal(result.totals.work_hours, 100);
-  assert.equal(result.totals.overtime_hours, 2.5);
-  const query = f.calls.find(call => call.sql.includes('FROM leave_requests lr'))!;
-  assert.match(query.sql, /lr\.status IN \('approved', 'pending'\)/);
-  assert.match(query.sql, /lr\.leave_type <> 'holiday_saturday'/);
-  assert.doesNotMatch(query.sql, /LIMIT|SUM\(lr\.total_days\)/);
-  assert.match(query.sql, /lr\.end_date >= \$1::date/);
-  assert.match(query.sql, /lr\.start_date < \$2::date/);
-  assert.match(query.sql, /lr\.start_date::text/);
-  assert.match(query.sql, /u\.is_active = true/);
-  assert.match(query.sql, /NOT \(LOWER\(TRIM\(u\.first_name\)\) = 'marcin'/);
-  assert.deepEqual(query.params, [december.from, december.to]);
+test('wynik zawiera pięć kategorii i sumy zespołu, bez nieobecności', async t => {
+  const f = fixture(t, {
+    work: [rankingRow('anna', 160.5, 20)],
+    early: [rankingRow('jan', 7.25, 12)],
+    attendance: [rankingRow('ola', 21, 168)],
+    overtime: [rankingRow('piotr', 12, 4)],
+    chat: [rankingRow('ewa', 540, 19)],
+  });
+  const result = await f.service.getWrapped('year');
+  const pick = (rows: typeof result.work) => rows.map(row => ({ id: row.user_id, value: row.value, count: row.count }));
+  assert.deepEqual(pick(result.work), [{ id: 'anna', value: 160.5, count: 20 }]);
+  assert.deepEqual(pick(result.early_bird), [{ id: 'jan', value: 7.25, count: 12 }]);
+  assert.deepEqual(pick(result.attendance), [{ id: 'ola', value: 21, count: 168 }]);
+  assert.deepEqual(pick(result.overtime), [{ id: 'piotr', value: 12, count: 4 }]);
+  assert.deepEqual(pick(result.chat), [{ id: 'ewa', value: 540, count: 19 }]);
+  assert.deepEqual(result.totals, { work_hours: 100, overtime_hours: 2.5, messages: 321 });
+  assert(!('absences' in result));
+  assert(f.calls.every(call => !call.sql.includes('leave_requests')));
 });
 
-const ctbReason = 'Urlop nieoficjalny, do wykorzystania z CTB (3h) - późniejsze przyjście do pracy.';
-
-test('wskazane późniejsze przyjście Andrzeja nie zwiększa dni ani liczby wniosków w żadnym zakresie', async t => {
-  const f = fixture(t, [
-    absenceRow('andrzej', { first_name: 'Andrzej', last_name: 'Kuśnierz', leave_type: 'other', reason: ctbReason }),
-    absenceRow('andrzej', { first_name: ' ANDRZEJ ', last_name: ' KUŚNIERZ ', leave_type: 'other',
-      reason: `  ${ctbReason.toUpperCase().replace(' - ', '\n-  ')}  `, status: 'pending' }),
-  ]);
-  for (const period of ['month', 'year', 'all'] as const) {
-    const result = await f.service.getWrapped(period);
-    assert.deepEqual(result.absences, []);
-    assert.equal(result.totals.absence_days, 0);
-    assert.equal(result.totals.work_hours, 100);
-    assert.equal(result.totals.overtime_hours, 2.5);
+test('ranny ptaszek: najwcześniejszy średni start, bez wpisów ręcznych i z minimalną liczbą dni', async t => {
+  const f = fixture(t);
+  for (const [period, minDays] of [['month', 5], ['year', 10], ['all', 10]] as const) {
+    f.calls.length = 0;
+    await f.service.getWrapped(period);
+    const query = f.calls.find(call => call.sql.includes('WITH first_in'))!;
+    assert.match(query.sql, /ORDER BY value ASC/);
+    assert.match(query.sql, /te\.is_manual = false/);
+    assert.match(query.sql, /HAVING COUNT\(\*\) >= \$4::int/);
+    assert.equal(query.params[3], minDays);
   }
-  const query = f.calls.find(call => call.sql.includes('FROM leave_requests lr'))!;
-  assert.match(query.sql, /lr\.reason/);
 });
 
-test('wyjątek CTB nie pomija innych osób, typów i opisów ani pozostałych wniosków Andrzeja', async t => {
-  const f = fixture(t, [
-    absenceRow('andrzej', { first_name: 'Andrzej', last_name: 'Kuśnierz', leave_type: 'other', reason: ctbReason }),
-    absenceRow('andrzej', { first_name: 'Andrzej', last_name: 'Kuśnierz', leave_type: 'other', reason: 'Inna nieobecność' }),
-    absenceRow('andrzej', { first_name: 'Andrzej', last_name: 'Kuśnierz', leave_type: 'vacation', reason: ctbReason }),
-    absenceRow('andrzej', { first_name: 'Andrzej', last_name: 'Kuśnierz', leave_type: 'other', reason: null }),
-    absenceRow('adam', { first_name: 'Adam', last_name: 'Kuśnierz', leave_type: 'other', reason: ctbReason }),
-    absenceRow('kowalski', { first_name: 'Andrzej', last_name: 'Kowalski', leave_type: 'other', reason: ctbReason }),
-  ]);
-  const result = await f.service.getWrapped('year');
-  assert.deepEqual(result.absences.map(row => ({ id: row.user_id, days: row.value, count: row.count })), [
-    { id: 'andrzej', days: 6, count: 3 }, { id: 'kowalski', days: 2, count: 1 }, { id: 'adam', days: 2, count: 1 },
-  ]);
-  assert.equal(result.totals.absence_days, 10);
-  assert(result.absences.every(row => !('reason' in row)));
+test('czas z ewidencji i czatu liczony jest w strefie warszawskiej, czat bez wiadomości systemowych i usuniętych', async t => {
+  const f = fixture(t);
+  await f.service.getWrapped('month');
+  const timeQueries = f.calls.filter(call => call.sql.includes('FROM time_entries te'));
+  assert(timeQueries.length >= 3);
+  for (const call of timeQueries) assert.match(call.sql, /AT TIME ZONE 'Europe\/Warsaw'/);
+  const chat = f.calls.find(call => call.sql.includes('FROM messages m') && !call.sql.includes('AS work_hours'))!;
+  assert.match(chat.sql, /m\.is_deleted = false/);
+  assert.match(chat.sql, /m\.message_type <> 'system'/);
+  assert.match(chat.sql, /AT TIME ZONE 'Europe\/Warsaw'/);
 });
 
-test('suma zespołu obejmuje także osoby spoza TOP 10, bez zliczania zera dni', async t => {
-  const f = fixture(t, Array.from({ length: 12 }, (_, i) => absenceRow(`user-${String(i).padStart(2, '0')}`, {
-    status: i % 2 === 0 ? 'approved' : 'pending',
-  })));
-  const result = await f.service.getWrapped('year');
-  assert.equal(result.absences.length, 10);
-  assert.equal(result.totals.absence_days, 24);
-  assert.equal(result.absences.reduce((sum, row) => sum + row.value, 0), 20);
-});
-
-test('puste rankingi mają zerowe nieobecności, a każdy zakres SQL pozostaje w 2026', async t => {
-  const f = fixture(t, []);
+test('każde zapytanie wyklucza nieaktywnych i Marcina Rokoszewskiego, a zakres SQL pozostaje w 2026', async t => {
+  const f = fixture(t);
   for (const period of ['month', 'year', 'all'] as WrappedPeriod[]) {
     const result = await f.service.getWrapped(period);
-    assert.deepEqual(result.absences, []);
-    assert.equal(result.totals.absence_days, 0);
     assert.equal(result.from, period === 'month' ? december.from : yearRange.from);
     assert.equal(result.to, yearRange.to);
   }
+  assert.equal(f.calls.length, 18);
   for (const call of f.calls) {
-    assert.match(call.sql, /^SELECT\b/);
+    assert.match(call.sql, /^(SELECT|WITH)\b/);
+    assert.match(call.sql, /u\.is_active = true/);
+    assert.match(call.sql, /NOT \(LOWER\(TRIM\(u\.first_name\)\) = 'marcin'/);
     assert(['2026-01-01', '2026-12-01'].includes(String(call.params[0])));
     assert.equal(call.params[1], '2027-01-01');
   }

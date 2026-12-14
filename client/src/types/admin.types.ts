@@ -119,7 +119,9 @@ export interface WrappedData {
   from: string;
   to: string;
   work: WrappedRankingEntry[];
-  absences: WrappedRankingEntry[];
+  early_bird: WrappedRankingEntry[];
+  attendance: WrappedRankingEntry[];
   overtime: WrappedRankingEntry[];
-  totals: { work_hours: number; absence_days: number; overtime_hours: number };
+  chat: WrappedRankingEntry[];
+  totals: { work_hours: number; overtime_hours: number; messages: number };
 }
