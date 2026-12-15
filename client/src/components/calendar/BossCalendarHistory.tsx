@@ -80,7 +80,7 @@ export default function BossCalendarHistory({ userName }: { userName: (id: strin
           <h2 className="flex items-center gap-2 text-lg font-semibold text-gray-900 dark:text-white">
             <History className="h-5 w-5 text-[#F7941D]" /> Historia zmian
           </h2>
-          <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">Zmiany są rejestrowane od wdrożenia historii. Dostęp mają tylko Administratorzy.</p>
+          <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">Zmiany są rejestrowane od wdrożenia historii.</p>
         </div>
         <div className="flex w-full items-center gap-2 sm:w-auto">
           <div className="relative min-w-0 flex-1 sm:w-72">
