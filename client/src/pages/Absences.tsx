@@ -155,7 +155,7 @@ const leaveTypeConfig: Record<LeaveType, { label: string; icon: React.ReactNode;
       color: PINK_LEAVE_COLOR,
     },
     childcare_188: {
-      label: 'Opieka nad dzieckiem do 14 lat',
+      label: 'Opieka nad dzieckiem z art. 188 KP',
       icon: <UsersRound className="w-4 h-4" />,
       color: YELLOW_LEAVE_COLOR,
     },

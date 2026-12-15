@@ -110,7 +110,7 @@ function getAttendanceLeaveLabel(type: LeaveType) {
     case LeaveType.CARE:
       return 'Urlop opiekuńczy';
     case LeaveType.CHILDCARE_188:
-      return 'Opieka nad dzieckiem do 14 lat';
+      return 'Opieka nad dzieckiem z art. 188 KP';
     case LeaveType.OCCASIONAL:
     case LeaveType.OCCASIONAL_HOURLY:
       return 'Okolicznościowy';
