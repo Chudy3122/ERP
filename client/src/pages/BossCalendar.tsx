@@ -1,6 +1,8 @@
 import { compareUsersByLastName, formatUserName } from '../utils/userSorting';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import MainLayout from '../components/layout/MainLayout';
+import ConfirmDialog from '../components/common/ConfirmDialog';
+import BossCalendarHistory from '../components/calendar/BossCalendarHistory';
 import { useAuth } from '../contexts/AuthContext';
 import * as api from '../api/boss-calendar.api';
 import * as calendarApi from '../api/calendar.api';
@@ -21,6 +23,7 @@ import {
   Edit3,
   Flag,
   Home,
+  History,
   Loader2,
   MapPin,
   Plane,
@@ -80,6 +83,21 @@ const TYPE_CONFIG: Record<EntryType, { label: string; bg: string; border: string
 function toMinutes(time: string): number {
   const [h, m] = time.split(':').map(Number);
   return h * 60 + m;
+}
+
+type CalendarTimeSlot = Pick<BossCalendarEntry, 'date' | 'start_time' | 'end_time'>;
+
+function isSameTimeSlot(first: CalendarTimeSlot, second: CalendarTimeSlot): boolean {
+  return first.date === second.date
+    && toMinutes(first.start_time) === toMinutes(second.start_time)
+    && toMinutes(first.end_time) === toMinutes(second.end_time);
+}
+
+function formatTimeSlot(slot: CalendarTimeSlot): string {
+  const date = parseLocalDate(slot.date).toLocaleDateString('pl-PL', {
+    day: '2-digit', month: '2-digit', year: 'numeric',
+  });
+  return `${date}, ${slot.start_time.slice(0, 5)}–${slot.end_time.slice(0, 5)}`;
 }
 
 function formatDate(d: Date): string {
@@ -246,6 +264,8 @@ const EMPTY_FORM: CreateEntryPayload = {
 
 export default function BossCalendar() {
   const { user } = useAuth();
+  const canViewHistory = user?.role === 'admin';
+  const [view, setView] = useState<'calendar' | 'history'>('calendar');
   const canEdit = CAN_EDIT_ROLES.includes(user?.role || '') || !!user?.can_edit_boss_calendar;
   const canComplete = CAN_COMPLETE_ROLES.includes(user?.role || '');
   // Drag-and-drop rescheduling — boss and admins only
@@ -266,6 +286,12 @@ export default function BossCalendar() {
   const [multiDay, setMultiDay] = useState(false);
   const [saving, setSaving] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState<string | null>(null);
+  const [pendingReschedule, setPendingReschedule] = useState<{
+    entry: BossCalendarEntry;
+    next: CalendarTimeSlot;
+  } | null>(null);
+  const [rescheduling, setRescheduling] = useState(false);
+  const rescheduleInFlight = useRef(false);
 
   // Directory for the participant picker; boss(es) are pre-selected on new meetings
   const [users, setUsers] = useState<AdminUser[]>([]);
@@ -518,10 +544,10 @@ export default function BossCalendar() {
     event.dataTransfer.effectAllowed = 'move';
   };
 
-  const handleDropOnDay = async (event: React.DragEvent<HTMLDivElement>, dayStr: string) => {
+  const handleDropOnDay = (event: React.DragEvent<HTMLDivElement>, dayStr: string) => {
     const drag = dragRef.current;
     dragRef.current = null;
-    if (!drag) return;
+    if (!drag || pendingReschedule || rescheduling) return;
     event.preventDefault();
 
     const rect = event.currentTarget.getBoundingClientRect();
@@ -533,31 +559,55 @@ export default function BossCalendar() {
     const start_time = fmtHM(startMin);
     const end_time = fmtHM(startMin + drag.durationMin);
     const draggedEntry = entries.find(entry => entry.id === drag.id);
+    const next = { date: dayStr, start_time, end_time };
+
+    if (!draggedEntry || isSameTimeSlot(draggedEntry, next)) return;
+
+    setPendingReschedule({ entry: draggedEntry, next });
+  };
+
+  const closeRescheduleConfirmation = useCallback(() => {
+    if (!rescheduleInFlight.current) setPendingReschedule(null);
+  }, []);
+
+  const confirmReschedule = async () => {
+    if (!pendingReschedule || rescheduleInFlight.current) return;
+    const { entry, next } = pendingReschedule;
+    if (isSameTimeSlot(entry, next)) {
+      setPendingReschedule(null);
+      return;
+    }
+
+    rescheduleInFlight.current = true;
+    setRescheduling(true);
 
     try {
-      if (draggedEntry?.type === 'meeting') {
-        const entriesOnTargetDay = await api.getEntries(dayStr, dayStr);
+      if (entry.type === 'meeting') {
+        const entriesOnTargetDay = await api.getEntries(next.date, next.date);
         const candidate: CreateEntryPayload = {
-          date: dayStr,
+          ...next,
           end_date: null,
-          start_time,
-          end_time,
-          title: draggedEntry.title,
+          title: entry.title,
           type: 'meeting',
         };
-        const conflict = findMeetingConflict(entriesOnTargetDay, candidate, drag.id);
+        const conflict = findMeetingConflict(entriesOnTargetDay, candidate, entry.id);
         if (conflict) {
           showMeetingConflict(conflict, candidate);
+          setPendingReschedule(null);
           return;
         }
       }
 
-      await api.updateEntry(drag.id, { date: dayStr, start_time, end_time });
+      await api.updateEntry(entry.id, next);
+      setPendingReschedule(null);
       toast.success('Przeniesiono spotkanie');
       load();
       loadMonth();
     } catch {
       toast.error('Nie udało się sprawdzić terminu lub przenieść spotkania');
+    } finally {
+      rescheduleInFlight.current = false;
+      setRescheduling(false);
     }
   };
 
@@ -670,7 +720,7 @@ export default function BossCalendar() {
               </div>
             </div>
 
-            {canEdit && (
+            {canEdit && view === 'calendar' && (
               <button
                 type="button"
                 onClick={() => openCreate()}
@@ -683,6 +733,34 @@ export default function BossCalendar() {
           </div>
         </section>
 
+        {canViewHistory && (
+          <div className="flex gap-1 border-b border-gray-200 dark:border-gray-700" role="tablist" aria-label="Widok kalendarza szefa">
+            {([
+              { id: 'calendar', label: 'Kalendarz', icon: CalendarDays },
+              { id: 'history', label: 'Historia zmian', icon: History },
+            ] as const).map(tab => (
+              <button
+                key={tab.id} id={`boss-tab-${tab.id}`} type="button" role="tab" aria-selected={view === tab.id}
+                aria-controls="boss-calendar-panel" onClick={() => setView(tab.id)}
+                tabIndex={view === tab.id ? 0 : -1}
+                onKeyDown={event => {
+                  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+                  event.preventDefault();
+                  const nextView = event.key === 'Home' ? 'calendar' : event.key === 'End' ? 'history'
+                    : view === 'calendar' ? 'history' : 'calendar';
+                  setView(nextView);
+                  document.getElementById(`boss-tab-${nextView}`)?.focus();
+                }}
+                className={`inline-flex items-center gap-2 border-b-2 px-4 py-3 text-sm font-semibold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#F7941D] ${view === tab.id ? 'border-[#F7941D] text-[#b76612] dark:text-orange-300' : 'border-transparent text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-white'}`}
+              >
+                <tab.icon className="h-4 w-4" />{tab.label}
+              </button>
+            ))}
+          </div>
+        )}
+
+        <div id="boss-calendar-panel" role={canViewHistory ? 'tabpanel' : undefined} aria-labelledby={canViewHistory ? `boss-tab-${view}` : undefined} className="min-w-0 space-y-6">
+        {canViewHistory && view === 'history' ? <BossCalendarHistory userName={userName} /> : <>
         <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-6">
           {statCards.map((card) => (
             <div
@@ -1000,6 +1078,7 @@ export default function BossCalendar() {
                               key={entry.id}
                               draggable={isDraggable}
                               onDragStart={isDraggable ? (event) => handleDragStart(event, entry) : undefined}
+                              onDragEnd={isDraggable ? () => { dragRef.current = null; } : undefined}
                               style={{ top, height: Math.max(height, 26), left: 4, right: 4 }}
                               className={`absolute z-10 select-none overflow-hidden rounded-lg border-l-4 px-2 py-1.5 shadow-sm transition-all hover:-translate-y-0.5 hover:shadow-md ${isDraggable ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'} ${cfg.bg} ${cfg.border} ${
                                 isCompleted ? 'opacity-70 ring-1 ring-emerald-300 dark:ring-emerald-500/70' : ''
@@ -1153,6 +1232,8 @@ export default function BossCalendar() {
             )}
           </div>
         </section>
+        </>}
+        </div>
       </div>
 
       {modalOpen && (
@@ -1580,6 +1661,21 @@ export default function BossCalendar() {
           })()}
         </div>
       )}
+
+      <ConfirmDialog
+        isOpen={pendingReschedule !== null}
+        title="Zmienić termin spotkania?"
+        message={pendingReschedule
+          ? `„${pendingReschedule.entry.title}”. Dotychczas: ${formatTimeSlot(pendingReschedule.entry)}. Nowy termin: ${formatTimeSlot(pendingReschedule.next)}.`
+          : ''}
+        confirmText="Potwierdź zmianę"
+        cancelText="Anuluj"
+        variant="warning"
+        icon="info"
+        loading={rescheduling}
+        onConfirm={confirmReschedule}
+        onClose={closeRescheduleConfirmation}
+      />
 
       {deleteConfirm && (
         <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4">

@@ -1,5 +1,10 @@
 import { client } from './client';
-import { BossCalendarEntry, CreateEntryPayload } from '../types/boss-calendar.types';
+import { BossCalendarEntry, BossCalendarHistoryPage, CreateEntryPayload } from '../types/boss-calendar.types';
+
+export const getHistory = async (page: number, pageSize: number, search: string): Promise<BossCalendarHistoryPage> => {
+  const response = await client.get('/boss-calendar/history', { params: { page, pageSize, search } });
+  return response.data;
+};
 
 export const getEntries = async (from: string, to: string): Promise<BossCalendarEntry[]> => {
   const response = await client.get('/boss-calendar', { params: { from, to } });

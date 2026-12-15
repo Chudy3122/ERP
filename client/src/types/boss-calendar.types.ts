@@ -35,3 +35,26 @@ export interface CreateEntryPayload {
   location?: string;
   participant_ids?: string[];
 }
+
+export type BossCalendarSnapshot = Pick<BossCalendarEntry,
+  'date' | 'end_date' | 'start_time' | 'end_time' | 'title' | 'description'
+  | 'type' | 'location' | 'participant_ids' | 'completed' | 'completed_at'>;
+
+export interface BossCalendarHistoryEntry {
+  id: string;
+  entry_id: string;
+  actor_id: string;
+  actor_name: string;
+  action: 'created' | 'updated' | 'deleted' | 'completed' | 'reopened';
+  before: BossCalendarSnapshot | null;
+  after: BossCalendarSnapshot | null;
+  created_at: string;
+}
+
+export interface BossCalendarHistoryPage {
+  items: BossCalendarHistoryEntry[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+}
