@@ -92,10 +92,15 @@ const localTime = (col: string) => `((${col} AT TIME ZONE 'UTC') AT TIME ZONE 'E
 const TE_LOCAL = localTime('te.clock_in');
 const MSG_LOCAL = localTime('m.created_at');
 
-// Finished, non-rejected time entries of included users inside [$1, $2).
+// Zamknięte wpisy bez odrzuconych i oznaczonych jako automatycznie zakończone po 12h.
+// Filtr dotyczy oznaczenia, a nie długości pracy; ręcznie zakończone 12h nadal się liczy.
 const TE_WHERE = `${INCLUDED_USER}
           AND te.clock_out IS NOT NULL
           AND te.status <> 'rejected'
+          AND COALESCE(TRIM(te.notes), '') NOT IN (
+            'Automatyczne zakończenie pracy po 12h',
+            'Auto-zakończono po 12h pracy'
+          )
           AND ${TE_LOCAL} >= $1::timestamp
           AND ${TE_LOCAL} < $2::timestamp`;
 

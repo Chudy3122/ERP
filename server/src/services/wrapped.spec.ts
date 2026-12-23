@@ -183,6 +183,36 @@ test('żelazna obecność liczy tylko dni, w których przepracowano łącznie co
   assert.equal(query.params[3], 180);
 });
 
+test('Wrapped pomija oznaczone automatyczne zakończenia po 12h we wszystkich statystykach ewidencji i zakresach', async t => {
+  const f = fixture(t);
+  for (const period of ['month', 'year', 'all'] as const) {
+    f.calls.length = 0;
+    await f.service.getWrapped(period);
+    const timeQueries = f.calls.filter(call => call.sql.includes('FROM time_entries te'));
+    assert.equal(timeQueries.length, 4); // godziny, ranny ptaszek, obecność i suma zespołu
+    for (const { sql } of timeQueries) {
+      assert.match(sql, /AND COALESCE\(TRIM\(te\.notes\), ''\) NOT IN \(\s*'Automatyczne zakończenie pracy po 12h',\s*'Auto-zakończono po 12h pracy'\s*\)/);
+    }
+  }
+});
+
+test('wykluczenie zależy tylko od oznaczenia 12h, bez odcinania ręcznych wpisów lub innych limitów', async t => {
+  const f = fixture(t);
+  await f.service.getWrapped('year');
+  const work = f.calls.find(call => call.sql.includes('FROM time_entries te') && call.sql.includes('SUM(COALESCE(te.duration_minutes, 0)) / 60.0 AS value'))!;
+  const predicate = work.sql.match(/COALESCE\(TRIM\(te\.notes\), ''\) NOT IN \(([^)]+)\)/)![1];
+  const labels = [...predicate.matchAll(/'([^']+)'/g)].map(match => match[1]);
+  assert.deepEqual(labels, ['Automatyczne zakończenie pracy po 12h', 'Auto-zakończono po 12h pracy']);
+  assert.doesNotMatch(work.sql, /te\.duration_minutes\s*(?:<|<=|=|!=|<>)\s*720\b|te\.is_manual/);
+  assert.match(work.sql, /SUM\(COALESCE\(te\.duration_minutes, 0\)\)/);
+  // COALESCE zachowuje wpisy bez opisu; osobno zgłoszone nadgodziny są niezmienione.
+  for (const call of f.calls.filter(call => !call.sql.includes('FROM time_entries te'))) {
+    assert.doesNotMatch(call.sql, /Automatyczne zakończenie|Auto-zakończono|te\.notes/);
+  }
+  const totals = f.calls.find(call => call.sql.includes('AS work_hours'))!;
+  assert.doesNotMatch(totals.sql.split(') AS work_hours,')[1], /te\.notes/);
+});
+
 test('projekty: tylko obecne członkostwa, bez historycznych przypisań i samego autorstwa lub pola kierownika', async t => {
   const f = fixture(t);
   for (const period of ['month', 'year', 'all'] as const) {
