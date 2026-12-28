@@ -37,6 +37,10 @@ export function getPolishHolidays(year: number): Set<string> {
   ['01-01', '01-06', '05-01', '05-03', '08-15', '11-01', '11-11', '12-25', '12-26']
     .forEach((md) => set.add(`${year}-${md}`));
 
+  // Wigilia Bożego Narodzenia — dzień ustawowo wolny od pracy od 2025 r.
+  // Keep in sync with client/src/utils/polishHolidays.ts.
+  if (year >= 2025) set.add(`${year}-12-24`);
+
   // Easter-based movable holidays
   const easter = easterSunday(year);
   const add = (offsetDays: number) => {
