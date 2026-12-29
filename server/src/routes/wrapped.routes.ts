@@ -7,7 +7,7 @@ const router = Router();
 router.use(authenticate);
 
 /**
- * ERP Wrapped rankings — admins plus a short list of named viewers (see canViewWrapped).
+ * ERP Wrapped rankings — every active employee (see canViewWrapped).
  * GET /api/wrapped?period=month|year|all
  */
 router.get('/', async (req: Request, res: Response) => {

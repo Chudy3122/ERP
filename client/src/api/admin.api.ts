@@ -136,7 +136,7 @@ export const sendPrank = async (
 };
 
 /**
- * ERP Wrapped rankings (admins + named viewers)
+ * ERP Wrapped rankings (every active employee)
  */
 export const getWrapped = async (period: WrappedPeriod = 'year'): Promise<WrappedData> => {
   const response = await apiClient.get('/wrapped', { params: { period } });

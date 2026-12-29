@@ -34,23 +34,13 @@ export interface WrappedResult {
 
 const RANKING_LIMIT = 10;
 
-// Non-admins who may also open ERP Wrapped (matched by name, case-insensitive).
-// Keep in sync with WRAPPED_EXTRA_VIEWERS in client/src/components/dashboard/ErpWrappedWidget.tsx.
-const EXTRA_VIEWERS: Array<[string, string]> = [
-  ['krzysztof', 'lenart'],
-  ['marcin', 'rokoszewski'],
-];
-
-const norm = (s: string | null | undefined) => (s || '').trim().toLowerCase();
-
-export async function canViewWrapped(userId: string, role: string): Promise<boolean> {
-  if (role === 'admin') return true;
+// ERP Wrapped is open to every active employee (approved company-wide).
+export async function canViewWrapped(userId: string, _role: string): Promise<boolean> {
   const user = await AppDataSource.getRepository(User).findOne({
     where: { id: userId },
-    select: ['id', 'first_name', 'last_name', 'is_active'],
+    select: ['id', 'is_active'],
   });
-  if (!user || !user.is_active) return false;
-  return EXTRA_VIEWERS.some(([first, last]) => norm(user.first_name) === first && norm(user.last_name) === last);
+  return !!user?.is_active;
 }
 
 // People left out of the rankings and team totals (matched by name, case-insensitive).
